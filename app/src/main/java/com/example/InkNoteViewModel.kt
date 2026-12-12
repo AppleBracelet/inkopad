@@ -43,6 +43,7 @@ import com.example.model.EraserMode
 import com.example.model.HighlighterTip
 import com.example.model.InkDocumentSnapshot
 import com.example.model.InkEngineMode
+import com.example.model.PenConfig
 import com.example.model.InkStroke
 import com.example.model.PageImage
 import com.example.model.PalmRejectionMode
@@ -2031,8 +2032,84 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setPressureSensitivity(enabled: Boolean) {
-        _preferences.update { it.copy(pressureSensitivity = enabled) }
-        viewModelScope.launch { preferencesRepository.setPressureSensitivity(enabled) }
+        val penKey = PenConfig.penKey(_preferences.value.penConfig.penStyle)
+        _preferences.update { prefs ->
+            val current = prefs.penConfig.tuningForKey(penKey)
+            val nextTunings = prefs.penConfig.toolTunings + (penKey to current.copy(usePressure = enabled))
+            prefs.copy(
+                pressureSensitivity = enabled,
+                penConfig = prefs.penConfig.copy(toolTunings = nextTunings)
+            )
+        }
+        viewModelScope.launch {
+            preferencesRepository.setPressureSensitivity(enabled)
+            preferencesRepository.setToolPressure(penKey, enabled)
+        }
+    }
+
+    fun setToolSmoothing(toolKey: String, percent: Int) {
+        val clamped = percent.coerceIn(0, 100)
+        _preferences.update { prefs ->
+            val current = prefs.penConfig.tuningForKey(toolKey)
+            val nextTunings = prefs.penConfig.toolTunings + (toolKey to current.copy(smoothingPercent = clamped))
+            prefs.copy(penConfig = prefs.penConfig.copy(toolTunings = nextTunings))
+        }
+        viewModelScope.launch { preferencesRepository.setToolSmoothing(toolKey, clamped) }
+    }
+
+    fun setToolStabilization(toolKey: String, percent: Int) {
+        val clamped = percent.coerceIn(0, 100)
+        _preferences.update { prefs ->
+            val current = prefs.penConfig.tuningForKey(toolKey)
+            val nextTunings = prefs.penConfig.toolTunings + (toolKey to current.copy(stabilizationPercent = clamped))
+            prefs.copy(penConfig = prefs.penConfig.copy(toolTunings = nextTunings))
+        }
+        viewModelScope.launch { preferencesRepository.setToolStabilization(toolKey, clamped) }
+    }
+
+    fun setToolPressure(toolKey: String, enabled: Boolean) {
+        _preferences.update { prefs ->
+            val current = prefs.penConfig.tuningForKey(toolKey)
+            val nextTunings = prefs.penConfig.toolTunings + (toolKey to current.copy(usePressure = enabled))
+            prefs.copy(
+                pressureSensitivity = if (toolKey.startsWith("PEN_")) enabled else prefs.pressureSensitivity,
+                penConfig = prefs.penConfig.copy(toolTunings = nextTunings)
+            )
+        }
+        viewModelScope.launch {
+            preferencesRepository.setToolPressure(toolKey, enabled)
+            if (toolKey.startsWith("PEN_")) {
+                preferencesRepository.setPressureSensitivity(enabled)
+            }
+        }
+    }
+
+    fun setShowRawStrokeDiagnostic(enabled: Boolean) {
+        _preferences.update { it.copy(showRawStrokeDiagnostic = enabled) }
+        viewModelScope.launch { preferencesRepository.setShowRawStrokeDiagnostic(enabled) }
+    }
+
+    fun setLocalExportFolderUri(uri: Uri?) {
+        _preferences.update { it.copy(localExportFolderTreeUri = uri?.toString()) }
+        viewModelScope.launch {
+            preferencesRepository.setLocalExportFolderTreeUri(uri?.toString())
+            if (uri != null) {
+                _events.emit(UiEvent.ShowMessage("Carpeta local vinculada para guardar dibujos"))
+            }
+        }
+    }
+
+    @Volatile
+    private var lastStylusActivityUptimeMs: Long = 0L
+
+    fun recordStylusActivity() {
+        lastStylusActivityUptimeMs = android.os.SystemClock.uptimeMillis()
+    }
+
+    fun wasStylusRecentlyActive(windowMs: Long = 1800L): Boolean {
+        val last = lastStylusActivityUptimeMs
+        if (last <= 0L) return false
+        return (android.os.SystemClock.uptimeMillis() - last) < windowMs
     }
 
     fun setInkEngineMode(mode: InkEngineMode) {
@@ -2083,8 +2160,9 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
 
     fun openDiscardDialog() {
         val state = _uiState.value
-        // If there are no unsaved changes, close/reset safely WITHOUT touching or deleting the saved drawing
-        if (!state.hasUnsavedChanges) {
+        val hasContentOnPage = state.strokes.isNotEmpty() || state.pageImages.isNotEmpty()
+        // If there are neither unsaved changes nor content on canvas, close safely without deleting anything
+        if (!state.hasUnsavedChanges && !hasContentOnPage) {
             if (state.isSavedDocument || state.isExternalEditSession) {
                 startNewDrawing()
                 viewModelScope.launch {
@@ -2092,7 +2170,7 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
                 }
             } else {
                 viewModelScope.launch {
-                    _events.emit(UiEvent.ShowMessage("No hay cambios sin guardar"))
+                    _events.emit(UiEvent.ShowMessage("El lienzo ya está vacío"))
                 }
             }
             return
@@ -2102,9 +2180,114 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
                 isDiscardDialogOpen = true,
                 isPenMenuOpen = false,
                 isHighlighterMenuOpen = false,
+                isBrushMenuOpen = false,
                 isEraserMenuOpen = false,
-                isTemplateMenuOpen = false
+                isTemplateMenuOpen = false,
+                isLayersMenuOpen = false
             )
+        }
+    }
+
+    fun clearCurrentPageCanvas() {
+        var didClear = false
+        _uiState.update { state ->
+            val page = state.activePage
+            if (page.strokes.isEmpty() && page.images.isEmpty()) {
+                return@update state.copy(isDiscardDialogOpen = false)
+            }
+            didClear = true
+            val snapshot = InkDocumentSnapshot(state.pages, state.currentPageIndex)
+            val clearedPage = page.copy(strokes = emptyList(), images = emptyList())
+            val nextPages = state.pages.toMutableList().apply {
+                set(state.currentPageIndex, clearedPage)
+            }
+            state.copy(
+                pages = nextPages,
+                undoStack = (state.undoStack + snapshot).takeLast(50),
+                redoStack = emptyList(),
+                selectedStrokeIds = emptySet(),
+                selectedImageId = null,
+                hasUnsavedChanges = true,
+                isDiscardDialogOpen = false
+            )
+        }
+        if (didClear) {
+            viewModelScope.launch {
+                _events.emit(UiEvent.ShowMessage("Lienzo borrado · puedes deshacer con ↶"))
+            }
+        }
+    }
+
+    fun saveToLocalFolder(density: Float) {
+        val state = _uiState.value
+        val prefs = preferences.value
+        if (state.isSaving) return
+        viewModelScope.launch {
+            val saveStartMs = android.os.SystemClock.elapsedRealtime()
+            _uiState.update { it.copy(isSaving = true) }
+            try {
+                val basePath = state.baseBitmap?.let { bmp ->
+                    withContext(Dispatchers.IO) { exporter.saveBaseBitmap(state.drawingId, bmp) }
+                }
+                val exportW = max(state.pageWidthPx, state.canvasWidth)
+                val exportH = max(state.pageHeightPx, state.canvasHeight)
+                val folderUri = prefs.localExportFolderTreeUri?.let { Uri.parse(it) }
+                val result = exporter.saveToLocalFolder(
+                    drawingId = state.drawingId,
+                    title = state.title,
+                    strokes = state.strokes,
+                    pageImages = state.pageImages,
+                    layers = state.layers,
+                    template = state.template,
+                    templateSpacing = state.templateSpacing,
+                    templateColorArgb = state.templateColorArgb,
+                    templateOpacity = state.templateOpacity,
+                    pages = state.pages,
+                    includeTemplateInExport = prefs.includeTemplateInExport,
+                    highContrast = prefs.highContrastTheme,
+                    canvasWidth = exportW,
+                    canvasHeight = exportH,
+                    density = density,
+                    baseBitmap = state.baseBitmap,
+                    localFolderTreeUri = folderUri
+                )
+                if (result == null) {
+                    _uiState.update { it.copy(isSaving = false) }
+                    _events.emit(UiEvent.ShowMessage("No se pudo guardar en la carpeta local"))
+                    return@launch
+                }
+                val (localFile, savedLocation) = result
+                drawingRepository.upsert(
+                    DrawingEntity(
+                        id = state.drawingId,
+                        title = state.title,
+                        filePath = localFile.absolutePath,
+                        baseImagePath = basePath,
+                        externalUriString = state.externalSourceUri?.toString(),
+                        companionTarget = CompanionApp.GENERAL.name,
+                        templateName = state.template.name,
+                        strokeCount = state.totalStrokeCount,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                storageManager.clearDraft()
+                performanceMonitor.recordSaveDuration(android.os.SystemClock.elapsedRealtime() - saveStartMs)
+                _uiState.update {
+                    it.copy(
+                        isSaving = false,
+                        isApproveSheetOpen = false,
+                        hasUnsavedChanges = false,
+                        isSavedDocument = true,
+                        lastSavedTitle = it.title,
+                        lastSavedPages = it.pages,
+                        syncBadgeState = if (it.syncBadgeState == SyncBadgeState.UNSAVED) SyncBadgeState.LOCAL_ONLY else it.syncBadgeState
+                    )
+                }
+                _events.emit(UiEvent.ShowMessage("Guardado en $savedLocation"))
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isSaving = false) }
+                _events.emit(UiEvent.ShowMessage("Error al guardar: ${e.message ?: "desconocido"}"))
+            }
         }
     }
 

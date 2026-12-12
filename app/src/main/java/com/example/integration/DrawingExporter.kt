@@ -428,6 +428,149 @@ class DrawingExporter(private val context: Context) {
         }
     }
 
+    /**
+     * Saves the editable PNG directly into a user-selected local SAF folder (or Android's
+     * public Pictures/Inkopad folder via MediaStore when no custom folder is linked yet).
+     * Returns a human-readable destination summary or null on failure.
+     */
+    suspend fun saveToLocalFolder(
+        drawingId: String,
+        title: String,
+        strokes: List<InkStroke>,
+        pageImages: List<PageImage>,
+        layers: List<CanvasLayer>,
+        template: PaperTemplate,
+        templateSpacing: TemplateSpacing,
+        templateColorArgb: Long,
+        templateOpacity: Float,
+        pages: List<DocumentPage>,
+        includeTemplateInExport: Boolean,
+        highContrast: Boolean,
+        canvasWidth: Float,
+        canvasHeight: Float,
+        density: Float,
+        baseBitmap: Bitmap?,
+        localFolderTreeUri: Uri?
+    ): Pair<File, String>? = withContext(Dispatchers.IO) {
+        try {
+            val exportW = canvasWidth.toInt().coerceIn(720, 2400)
+            val exportH = canvasHeight.toInt().coerceIn(720, 3200)
+            val bitmap = renderDrawingBitmap(
+                width = exportW,
+                height = exportH,
+                canvasWidth = canvasWidth,
+                canvasHeight = canvasHeight,
+                density = density,
+                strokes = strokes,
+                pageImages = pageImages,
+                layers = layers,
+                template = template,
+                templateSpacing = templateSpacing,
+                templateColorArgb = templateColorArgb,
+                templateOpacity = templateOpacity,
+                includeTemplate = includeTemplateInExport,
+                highContrast = highContrast,
+                baseBitmap = baseBitmap
+            )
+            val jsonPayload = PngVectorCodec.serializePayload(
+                drawingId = drawingId,
+                title = title,
+                template = template,
+                templateSpacing = templateSpacing,
+                strokes = strokes,
+                canvasWidth = canvasWidth,
+                canvasHeight = canvasHeight,
+                pages = pages
+            )
+            val pngBytes = PngVectorCodec.encodePngWithMetadata(bitmap, jsonPayload)
+            bitmap.recycle()
+
+            val safeTitle = title.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(36).ifBlank { "Inkopad" }
+            val fileName = "${safeTitle}.png"
+
+            val resolvedPages = pages.ifEmpty {
+                listOf(
+                    DocumentPage(
+                        strokes = strokes,
+                        images = pageImages,
+                        layers = layers,
+                        template = template,
+                        templateSpacing = templateSpacing,
+                        templateColorArgb = templateColorArgb,
+                        templateOpacity = templateOpacity,
+                        pageWidthPx = canvasWidth,
+                        pageHeightPx = canvasHeight
+                    )
+                )
+            }
+            storageManager.saveSourceDocumentSync(
+                document = InkopadDocument(
+                    documentId = drawingId,
+                    title = title,
+                    updatedAtMs = System.currentTimeMillis(),
+                    canvasWidth = canvasWidth,
+                    canvasHeight = canvasHeight,
+                    pages = resolvedPages
+                ),
+                includeTemplateInVisualSvg = includeTemplateInExport,
+                density = density
+            )
+            val localFile = File(sketchesDir, "$drawingId.png")
+            DocumentStorageManager.writeBytesAtomic(localFile, pngBytes)
+
+            if (localFolderTreeUri != null) {
+                val status = writeOrOverwriteInSafTree(
+                    treeUri = localFolderTreeUri,
+                    primaryFileName = fileName,
+                    fallbackFileName = fileName,
+                    bytes = pngBytes,
+                    createIfMissing = true
+                )
+                if (status != SafWriteStatus.FAILED) {
+                    return@withContext localFile to "Carpeta local/$fileName"
+                }
+            }
+
+            // Fallback: save to public Pictures/Inkopad via MediaStore (API 29+) or app external Pictures/Inkopad
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                    put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Inkopad")
+                    put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                if (uri != null) {
+                    val written = runCatching {
+                        resolver.openOutputStream(uri)?.use { out ->
+                            out.write(pngBytes)
+                            out.flush()
+                            true
+                        } ?: false
+                    }.getOrDefault(false)
+                    if (written) {
+                        val doneValues = android.content.ContentValues().apply {
+                            put(android.provider.MediaStore.Images.Media.IS_PENDING, 0)
+                        }
+                        runCatching { resolver.update(uri, doneValues, null, null) }
+                        return@withContext localFile to "Pictures/Inkopad/$fileName"
+                    }
+                }
+            }
+
+            val fallbackDir = File(
+                context.getExternalFilesDir(android.os.Environment.DIRECTORY_PICTURES) ?: context.filesDir,
+                "Inkopad"
+            ).apply { mkdirs() }
+            val outFile = File(fallbackDir, fileName)
+            DocumentStorageManager.writeBytesAtomic(outFile, pngBytes)
+            localFile to outFile.absolutePath
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun findAndLoadFromObsidianVault(treeUri: Uri, fileName: String): LoadedExternalImage? =
         withContext(Dispatchers.IO) {
             runCatching {

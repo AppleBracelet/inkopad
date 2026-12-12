@@ -93,7 +93,7 @@ enum class CompanionApp(val label: String, val packageName: String?) {
 enum class InkEngineMode(val label: String, val description: String) {
     AUTO(
         "Automático",
-        "Direct Surface en Bigme E-Ink · Front-Buffer en Samsung/Android"
+        "Bigme E-Ink Nativo en Bigme · Front-Buffer en Samsung/Android"
     ),
     DIRECT_SURFACE(
         "Direct Surface (E-Ink rápido)",
@@ -116,17 +116,23 @@ enum class InkEngineMode(val label: String, val description: String) {
 enum class PalmRejectionMode(val label: String, val description: String) {
     SMART(
         "Inteligente",
-        "Rechaza palmas, permite zoom/mover con dedos y prioriza stylus cuando está activo"
+        "Rechaza palmas y bloquea movimiento accidental durante/tras escribir con stylus"
     ),
     STYLUS_ONLY(
-        "Solo Stylus",
-        "Solo dibuja con lápiz óptico; permite mover y hacer zoom con dedos"
+        "Solo Stylus (Máx. palma)",
+        "Solo dibuja con lápiz; bloquea palma/1 dedo y permite mover/zoom solo con 2 dedos"
     ),
     OFF(
         "Desactivado",
         "Permite dibujar libremente con dedo o stylus"
     )
 }
+
+data class StrokeTuning(
+    val smoothingPercent: Int = 10,
+    val stabilizationPercent: Int = 0,
+    val usePressure: Boolean = true
+)
 
 data class StrokePoint(
     val x: Float,
@@ -146,14 +152,19 @@ data class InkStroke(
     val isHighlighter: Boolean = false,
     val highlighterTip: HighlighterTip = HighlighterTip.ROUND,
     val brushStyle: ArtisticBrushStyle? = null,
-    val layerId: String? = null
+    val layerId: String? = null,
+    val smoothingPercent: Int = 15,
+    val rawPoints: List<StrokePoint>? = null
 ) {
     val cachedBounds: StrokeBounds by lazy(LazyThreadSafetyMode.PUBLICATION) {
         computeBounds()
     }
 
     fun translated(dx: Float, dy: Float): InkStroke =
-        copy(points = points.map { StrokePoint(it.x + dx, it.y + dy, it.pressure) })
+        copy(
+            points = points.map { StrokePoint(it.x + dx, it.y + dy, it.pressure) },
+            rawPoints = rawPoints?.map { StrokePoint(it.x + dx, it.y + dy, it.pressure) }
+        )
 
     fun boundingBox(): StrokeBounds = cachedBounds
 
@@ -305,7 +316,8 @@ data class PenConfig(
     val brushStyle: ArtisticBrushStyle = ArtisticBrushStyle.CHARCOAL,
     val brushWidthDp: Float = 14.0f,
     val brushColorArgb: Long = 0xFF1F2937L,
-    val brushOpacity: Float = 0.85f
+    val brushOpacity: Float = 0.85f,
+    val toolTunings: Map<String, StrokeTuning> = DEFAULT_TOOL_TUNINGS
 ) {
     val activeWidthDp: Float
         get() = widthPresetsDp.getOrElse(selectedWidthIndex) { 4.5f }
@@ -313,7 +325,35 @@ data class PenConfig(
     val activeColorArgb: Long
         get() = paletteColorsArgb.getOrElse(selectedColorIndex) { DEFAULT_PALETTE_ARGB[0] }
 
+    fun tuningForKey(key: String): StrokeTuning =
+        toolTunings[key] ?: DEFAULT_TOOL_TUNINGS[key] ?: StrokeTuning()
+
+    fun activePenTuning(): StrokeTuning = tuningForKey(penKey(penStyle))
+
+    fun activeBrushTuning(): StrokeTuning = tuningForKey(brushKey(brushStyle))
+
+    fun highlighterTuning(): StrokeTuning = tuningForKey(KEY_HIGHLIGHTER)
+
     companion object {
+        const val KEY_HIGHLIGHTER = "HIGHLIGHTER"
+        fun penKey(style: PenStyle): String = "PEN_${style.name}"
+        fun brushKey(style: ArtisticBrushStyle): String = "BRUSH_${style.name}"
+
+        val ALL_TUNING_KEYS: List<String> =
+            PenStyle.entries.map { penKey(it) } +
+                ArtisticBrushStyle.entries.map { brushKey(it) } +
+                listOf(KEY_HIGHLIGHTER)
+
+        val DEFAULT_TOOL_TUNINGS: Map<String, StrokeTuning> = mapOf(
+            penKey(PenStyle.PEN) to StrokeTuning(smoothingPercent = 10, stabilizationPercent = 0, usePressure = true),
+            penKey(PenStyle.PENCIL) to StrokeTuning(smoothingPercent = 10, stabilizationPercent = 0, usePressure = true),
+            penKey(PenStyle.CALLIGRAPHY) to StrokeTuning(smoothingPercent = 15, stabilizationPercent = 5, usePressure = true),
+            brushKey(ArtisticBrushStyle.CHARCOAL) to StrokeTuning(smoothingPercent = 15, stabilizationPercent = 10, usePressure = true),
+            brushKey(ArtisticBrushStyle.WATERCOLOR) to StrokeTuning(smoothingPercent = 20, stabilizationPercent = 10, usePressure = true),
+            brushKey(ArtisticBrushStyle.INK_BRUSH) to StrokeTuning(smoothingPercent = 15, stabilizationPercent = 10, usePressure = true),
+            brushKey(ArtisticBrushStyle.SOFT_PASTEL) to StrokeTuning(smoothingPercent = 15, stabilizationPercent = 10, usePressure = true),
+            KEY_HIGHLIGHTER to StrokeTuning(smoothingPercent = 10, stabilizationPercent = 0, usePressure = false)
+        )
         val DEFAULT_PALETTE_ARGB: List<Long> = listOf(
             0xFF111111L, // Negro
             0xFF1D4ED8L, // Azul
@@ -459,12 +499,14 @@ data class AppPreferencesState(
     val preferredCompanion: CompanionApp = CompanionApp.OBSIDIAN,
     val obsidianVaultTreeUri: String? = null,
     val syncthingFolderTreeUri: String? = null,
+    val localExportFolderTreeUri: String? = null,
     val includeTemplateInExport: Boolean = true,
     val pressureSensitivity: Boolean = true,
     val inkEngineMode: InkEngineMode = InkEngineMode.AUTO,
     val frontBufferEnabled: Boolean = true,
     val motionPredictionEnabled: Boolean = true,
     val showPerformanceHud: Boolean = false,
+    val showRawStrokeDiagnostic: Boolean = false,
     val defaultTemplate: PaperTemplate = PaperTemplate.LINED,
     val defaultSpacing: TemplateSpacing = TemplateSpacing.STANDARD
 )

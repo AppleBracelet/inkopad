@@ -393,7 +393,8 @@ class InkStrokeRenderer {
                 usePressure = stroke.usePressure,
                 penStyle = stroke.penStyle,
                 nibAngleDeg = stroke.nibAngleDeg,
-                density = density * scale
+                density = density * scale,
+                smoothingPercent = stroke.smoothingPercent
             )
         }
 
@@ -437,7 +438,8 @@ class InkStrokeRenderer {
         penStyle: PenStyle,
         nibAngleDeg: Float,
         density: Float,
-        opacity: Float = 1f
+        opacity: Float = 1f,
+        smoothingPercent: Int = 15
     ) {
         if (batchPoints.isEmpty()) return
         val baseIndex = max(0, previousTotalCount - 2)
@@ -515,7 +517,8 @@ class InkStrokeRenderer {
                         usePressure = usePressure,
                         penStyle = penStyle,
                         nibAngleDeg = nibAngleDeg,
-                        density = density
+                        density = density,
+                        smoothingPercent = smoothingPercent
                     )
                 }
             }
@@ -905,8 +908,12 @@ class InkStrokeRenderer {
     }
 
     /**
-     * Renders a span through `(start -> ctrl -> end)` while preventing midpoint quadratic Beziers
-     * from collapsing tight loops or rounding sharp corners in small handwriting.
+     * Renders a span through `(start -> ctrl -> end)` with user-controlled [smoothingPercent] (0..100).
+     *
+     * - `0%`: exact straight polyline passing directly through `ctrl` (zero Bezier rounding).
+     * - `1..99%`: straight up to `(1 - blend)` of the corner, then a localized micro-fillet Bezier
+     *   over only `blend` of the corner so fast handwriting loops, accents, and vertices stay faithful.
+     * - `100%`: full midpoint quadratic Bezier smoothing (still protecting sharp corners > ~44 deg).
      */
     private fun drawCornerFaithfulSpan(
         canvas: Canvas,
@@ -924,8 +931,10 @@ class InkStrokeRenderer {
         usePressure: Boolean,
         penStyle: PenStyle,
         nibAngleDeg: Float,
-        density: Float
+        density: Float,
+        smoothingPercent: Int = 15
     ) {
+        val blend = (smoothingPercent.coerceIn(0, 100)) / 100f
         val v1x = ctrlX - startX
         val v1y = ctrlY - startY
         val v2x = endX - ctrlX
@@ -933,15 +942,17 @@ class InkStrokeRenderer {
         val len1 = hypot(v1x, v1y)
         val len2 = hypot(v2x, v2y)
 
+        // Protect corners sharper than ~44 deg (cos < 0.72) when smoothing is mild/moderate
+        val sharpCosThreshold = if (blend >= 0.85f) 0.45f else 0.72f
         val isSharpTurn = if (len1 > 0.05f && len2 > 0.05f) {
             val cosTheta = ((v1x * v2x + v1y * v2y) / (len1 * len2)).coerceIn(-1f, 1f)
-            cosTheta < 0.45f
+            cosTheta < sharpCosThreshold
         } else {
             false
         }
         val isShortDetail = (len1 + len2) < (3.8f * density)
 
-        if (isSharpTurn || isShortDetail) {
+        if (blend <= 0.01f || isSharpTurn || isShortDetail) {
             // Pass directly through the sampled vertex `ctrl` so small letters & corners stay crisp
             drawCurveSegment(
                 canvas = canvas,
@@ -959,7 +970,7 @@ class InkStrokeRenderer {
                 colorInt = colorInt, baseWidthPx = baseWidthPx,
                 usePressure = usePressure, penStyle = penStyle, nibAngleDeg = nibAngleDeg
             )
-        } else {
+        } else if (blend >= 0.98f) {
             drawCurveSegment(
                 canvas = canvas,
                 x0 = startX, y0 = startY, p0 = startP,
@@ -968,6 +979,71 @@ class InkStrokeRenderer {
                 colorInt = colorInt, baseWidthPx = baseWidthPx,
                 usePressure = usePressure, penStyle = penStyle, nibAngleDeg = nibAngleDeg
             )
+        } else {
+            // Localized corner fillet: straight from start->pA, micro-Bezier pA->(ctrl)->pB, straight pB->end
+            val pAx = ctrlX + (startX - ctrlX) * blend
+            val pAy = ctrlY + (startY - ctrlY) * blend
+            val pAp = ctrlP + (startP - ctrlP) * blend
+            val pBx = ctrlX + (endX - ctrlX) * blend
+            val pBy = ctrlY + (endY - ctrlY) * blend
+            val pBp = ctrlP + (endP - ctrlP) * blend
+
+            drawCurveSegment(
+                canvas = canvas,
+                x0 = startX, y0 = startY, p0 = startP,
+                cx = (startX + pAx) * 0.5f, cy = (startY + pAy) * 0.5f,
+                x1 = pAx, y1 = pAy, p1 = pAp,
+                colorInt = colorInt, baseWidthPx = baseWidthPx,
+                usePressure = usePressure, penStyle = penStyle, nibAngleDeg = nibAngleDeg
+            )
+            drawCurveSegment(
+                canvas = canvas,
+                x0 = pAx, y0 = pAy, p0 = pAp,
+                cx = ctrlX, cy = ctrlY,
+                x1 = pBx, y1 = pBy, p1 = pBp,
+                colorInt = colorInt, baseWidthPx = baseWidthPx,
+                usePressure = usePressure, penStyle = penStyle, nibAngleDeg = nibAngleDeg
+            )
+            drawCurveSegment(
+                canvas = canvas,
+                x0 = pBx, y0 = pBy, p0 = pBp,
+                cx = (pBx + endX) * 0.5f, cy = (pBy + endY) * 0.5f,
+                x1 = endX, y1 = endY, p1 = endP,
+                colorInt = colorInt, baseWidthPx = baseWidthPx,
+                usePressure = usePressure, penStyle = penStyle, nibAngleDeg = nibAngleDeg
+            )
+        }
+    }
+
+    /**
+     * Diagnostic overlay: draws original raw stylus polyline + sample vertices on top of processed
+     * strokes so the user can visually compare original hand input vs processed rendering.
+     */
+    fun drawRawDiagnosticStroke(
+        canvas: Canvas,
+        rawPoints: List<StrokePoint>,
+        density: Float,
+        zoomScale: Float
+    ) {
+        if (rawPoints.isEmpty()) return
+        val invZoom = 1f / zoomScale.coerceAtLeast(0.25f)
+        linePaint.color = Color.argb(215, 220, 38, 38)
+        linePaint.strokeWidth = 1.1f * density * invZoom
+        if (rawPoints.size >= 2) {
+            for (i in 1 until rawPoints.size) {
+                canvas.drawLine(
+                    rawPoints[i - 1].x,
+                    rawPoints[i - 1].y,
+                    rawPoints[i].x,
+                    rawPoints[i].y,
+                    linePaint
+                )
+            }
+        }
+        fillPaint.color = Color.argb(230, 37, 99, 235)
+        val dotR = 1.6f * density * invZoom
+        for (p in rawPoints) {
+            canvas.drawCircle(p.x, p.y, dotR, fillPaint)
         }
     }
 

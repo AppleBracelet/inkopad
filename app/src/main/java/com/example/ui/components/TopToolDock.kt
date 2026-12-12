@@ -291,9 +291,9 @@ fun TopToolDock(
 
                         ActionDecisionButton(
                             icon = Icons.Rounded.Check,
-                            contentDescription = "Aprobar dibujo para incrustar en nota",
+                            contentDescription = "Aprobar dibujo para guardar o incrustar",
                             isApprove = true,
-                            showLabel = isWide,
+                            showLabel = false,
                             highContrast = eInkStyle.highContrast,
                             buttonHeight = buttonSize,
                             testTag = "approve_button",

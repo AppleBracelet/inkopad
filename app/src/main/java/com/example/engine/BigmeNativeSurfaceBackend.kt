@@ -67,11 +67,15 @@ class BigmeNativeSurfaceBackend(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val fallbackRenderer = InkStrokeRenderer()
     private val surfaceLock = Any()
+    private val ionCanvasLock = Any()
     private val ionBboxLock = Any()
     private val partialLockRect = Rect()
     private val srcBlitPaint = Paint().apply {
         xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC)
     }
+
+    @Volatile
+    private var binderStrokeInProgress = false
 
     // Reflective handle + cached Method pointers (resolved once on attach)
     private var clientObj: Any? = null
@@ -347,7 +351,8 @@ class BigmeNativeSurfaceBackend(
                         penStyle = command.penStyle,
                         nibAngleDeg = command.nibAngleDeg,
                         density = command.density,
-                        opacity = command.opacity
+                        opacity = command.opacity,
+                        smoothingPercent = command.smoothingPercent
                     )
                     ac.restore()
                 }
@@ -362,25 +367,28 @@ class BigmeNativeSurfaceBackend(
         } else null
 
         if (ionCanvas != null && command.realBatchPoints.isNotEmpty()) {
-            ionCanvas.save()
-            if (livePageClipRight > livePageClipLeft && livePageClipBottom > livePageClipTop) {
-                ionCanvas.clipRect(livePageClipLeft, livePageClipTop, livePageClipRight, livePageClipBottom)
+            synchronized(ionCanvasLock) {
+                ionCanvas.save()
+                if (livePageClipRight > livePageClipLeft && livePageClipBottom > livePageClipTop) {
+                    ionCanvas.clipRect(livePageClipLeft, livePageClipTop, livePageClipRight, livePageClipBottom)
+                }
+                ionCanvas.translate(command.panX, command.panY)
+                ionCanvas.scale(command.zoomScale, command.zoomScale)
+                fallbackRenderer.drawIncrementalBatch(
+                    canvas = ionCanvas,
+                    batchPoints = command.realBatchPoints,
+                    previousTotalCount = command.previousTotalPointCount,
+                    colorArgb = command.colorArgb,
+                    widthDp = command.widthDp,
+                    usePressure = command.usePressure,
+                    penStyle = command.penStyle,
+                    nibAngleDeg = command.nibAngleDeg,
+                    density = command.density,
+                    opacity = command.opacity,
+                    smoothingPercent = command.smoothingPercent
+                )
+                ionCanvas.restore()
             }
-            ionCanvas.translate(command.panX, command.panY)
-            ionCanvas.scale(command.zoomScale, command.zoomScale)
-            fallbackRenderer.drawIncrementalBatch(
-                canvas = ionCanvas,
-                batchPoints = command.realBatchPoints,
-                previousTotalCount = command.previousTotalPointCount,
-                colorArgb = command.colorArgb,
-                widthDp = command.widthDp,
-                usePressure = command.usePressure,
-                penStyle = command.penStyle,
-                nibAngleDeg = command.nibAngleDeg,
-                density = command.density,
-                opacity = command.opacity
-            )
-            ionCanvas.restore()
 
             if (dirtyScreenRect != null && !dirtyScreenRect.isEmpty) {
                 synchronized(ionBboxLock) {
@@ -409,16 +417,17 @@ class BigmeNativeSurfaceBackend(
         // 1. Blit canonical committedBitmap (with full AA, pressure, calligraphy) onto SurfaceView
         renderSceneToSurfaceView(syncIonOverlay = false, forceGu16 = false, includeActive = false)
         // 2. Silently sync ONLY the stroke's bbox in ION from committedBitmap (PorterDuff.SRC, NO inValidate)
-        //    instead of wiping to WHITE. This preserves intersecting strokes ("H") and avoids ghosting/flashing.
+        //    instead of wiping to WHITE. Skip if the user already started a rapid next stroke on the binder
+        //    thread so we never overwrite or clip the start of stroke N+1!
         val regionToSync = synchronized(ionBboxLock) {
-            if (hasIonStrokeInk && !ionStrokeBbox.isEmpty) {
+            if (!binderStrokeInProgress && hasIonStrokeInk && !ionStrokeBbox.isEmpty) {
                 val copy = Rect(ionStrokeBbox)
                 hasIonStrokeInk = false
                 ionStrokeBbox.setEmpty()
                 copy
             } else null
         }
-        if (regionToSync != null && isConnected && penModeActive && !uiOverlayBlocking) {
+        if (regionToSync != null && isConnected && penModeActive && !uiOverlayBlocking && !binderStrokeInProgress) {
             syncIonFromCommitted(dirtyRegion = regionToSync, forceGu16 = false)
         }
     }
@@ -465,23 +474,25 @@ class BigmeNativeSurfaceBackend(
         if (!isConnected) return
         runCatching {
             val ionCanvas = mGetCanvas?.invoke(c) as? Canvas ?: return
-            synchronized(cache.lock) {
-                val bmp = cache.committedBitmap ?: return
-                if (dirtyRegion != null && !dirtyRegion.isEmpty) {
-                    val clipped = Rect(
-                        dirtyRegion.left.coerceIn(0, bmp.width),
-                        dirtyRegion.top.coerceIn(0, bmp.height),
-                        dirtyRegion.right.coerceIn(0, bmp.width),
-                        dirtyRegion.bottom.coerceIn(0, bmp.height)
-                    )
-                    if (!clipped.isEmpty) {
-                        ionCanvas.save()
-                        ionCanvas.clipRect(clipped)
-                        ionCanvas.drawBitmap(bmp, clipped, clipped, srcBlitPaint)
-                        ionCanvas.restore()
+            synchronized(ionCanvasLock) {
+                synchronized(cache.lock) {
+                    val bmp = cache.committedBitmap ?: return
+                    if (dirtyRegion != null && !dirtyRegion.isEmpty) {
+                        val clipped = Rect(
+                            dirtyRegion.left.coerceIn(0, bmp.width),
+                            dirtyRegion.top.coerceIn(0, bmp.height),
+                            dirtyRegion.right.coerceIn(0, bmp.width),
+                            dirtyRegion.bottom.coerceIn(0, bmp.height)
+                        )
+                        if (!clipped.isEmpty) {
+                            ionCanvas.save()
+                            ionCanvas.clipRect(clipped)
+                            ionCanvas.drawBitmap(bmp, clipped, clipped, srcBlitPaint)
+                            ionCanvas.restore()
+                        }
+                    } else {
+                        ionCanvas.drawBitmap(bmp, 0f, 0f, srcBlitPaint)
                     }
-                } else {
-                    ionCanvas.drawBitmap(bmp, 0f, 0f, srcBlitPaint)
                 }
             }
             if (forceGu16) {
@@ -678,6 +689,7 @@ class BigmeNativeSurfaceBackend(
                     if (ionCanvas != null) {
                         when (action) {
                             ACTION_DOWN -> {
+                                binderStrokeInProgress = true
                                 lastX = x
                                 lastY = y
                                 lastIonPressure = if (rawP <= 0.01f) 0.6f else rawP.coerceIn(0.15f, 1.2f)
@@ -690,6 +702,34 @@ class BigmeNativeSurfaceBackend(
                                     liveStrokeWidthPx * InkStrokeRenderer.inkWeightFactor(lastIonPressure, liveUsePressure)
                                 ).coerceAtLeast(1.2f)
                                 ionPaint.color = liveStrokeColorInt
+                                if (strokePaintingToIon) {
+                                    // Paint initial point so short dots / periods / "i" dots appear immediately
+                                    val pad = ionPaint.strokeWidth.toInt() + 4
+                                    synchronized(ionCanvasLock) {
+                                        val clipL = livePageClipLeft
+                                        val clipT = livePageClipTop
+                                        val clipR = livePageClipRight
+                                        val clipB = livePageClipBottom
+                                        if (clipR > clipL && clipB > clipT) {
+                                            ionCanvas.save()
+                                            ionCanvas.clipRect(clipL, clipT, clipR, clipB)
+                                            ionCanvas.drawPoint(x, y, ionPaint)
+                                            ionCanvas.restore()
+                                        } else {
+                                            ionCanvas.drawPoint(x, y, ionPaint)
+                                        }
+                                    }
+                                    accumDirty.set(x.toInt() - pad, y.toInt() - pad, x.toInt() + pad, y.toInt() + pad)
+                                    hasAccumDirty = true
+                                    synchronized(ionBboxLock) {
+                                        if (!hasIonStrokeInk) {
+                                            ionStrokeBbox.set(accumDirty)
+                                            hasIonStrokeInk = true
+                                        } else {
+                                            ionStrokeBbox.union(accumDirty)
+                                        }
+                                    }
+                                }
                             }
                             ACTION_MOVE -> {
                                 if (strokePaintingToIon) {
@@ -700,17 +740,19 @@ class BigmeNativeSurfaceBackend(
                                     ).coerceAtLeast(1.2f)
                                     ionPaint.color = liveStrokeColorInt
 
-                                    val clipL = livePageClipLeft
-                                    val clipT = livePageClipTop
-                                    val clipR = livePageClipRight
-                                    val clipB = livePageClipBottom
-                                    if (clipR > clipL && clipB > clipT) {
-                                        ionCanvas.save()
-                                        ionCanvas.clipRect(clipL, clipT, clipR, clipB)
-                                        ionCanvas.drawLine(lastX, lastY, x, y, ionPaint)
-                                        ionCanvas.restore()
-                                    } else {
-                                        ionCanvas.drawLine(lastX, lastY, x, y, ionPaint)
+                                    synchronized(ionCanvasLock) {
+                                        val clipL = livePageClipLeft
+                                        val clipT = livePageClipTop
+                                        val clipR = livePageClipRight
+                                        val clipB = livePageClipBottom
+                                        if (clipR > clipL && clipB > clipT) {
+                                            ionCanvas.save()
+                                            ionCanvas.clipRect(clipL, clipT, clipR, clipB)
+                                            ionCanvas.drawLine(lastX, lastY, x, y, ionPaint)
+                                            ionCanvas.restore()
+                                        } else {
+                                            ionCanvas.drawLine(lastX, lastY, x, y, ionPaint)
+                                        }
                                     }
 
                                     val pad = ionPaint.strokeWidth.toInt() + 4
@@ -762,6 +804,7 @@ class BigmeNativeSurfaceBackend(
                                     hasAccumDirty = false
                                 }
                                 strokePaintingToIon = false
+                                binderStrokeInProgress = false
                                 lastX = x
                                 lastY = y
                                 strokeDownWallNs = 0L

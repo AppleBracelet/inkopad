@@ -25,6 +25,8 @@ class AdaptiveStrokeSmoother {
 
     private var prevPoint: StrokePoint? = null
     private var lastPoint: StrokePoint? = null
+    private var lastRawX: Float = 0f
+    private var lastRawY: Float = 0f
     private var lastTimestampMs: Long = 0L
     private var smoothedWeight: Float = 0.94f
     private var velocityX: Float = 0f
@@ -45,6 +47,8 @@ class AdaptiveStrokeSmoother {
         val first = StrokePoint(startWorldX, startWorldY, initialWeight)
         prevPoint = null
         lastPoint = first
+        lastRawX = startWorldX
+        lastRawY = startWorldY
         lastTimestampMs = timestampMs
         smoothedWeight = initialWeight
         velocityX = 0f
@@ -59,55 +63,64 @@ class AdaptiveStrokeSmoother {
         timestampMs: Long,
         isStylus: Boolean,
         density: Float,
-        zoomScale: Float
+        zoomScale: Float,
+        stabilizationPercent: Int = 0,
+        forceInclude: Boolean = false
     ): FilteredSample? {
         val last = lastPoint ?: run {
             val pt = reset(rawWorldX, rawWorldY, rawPressure, timestampMs, isStylus)
             return FilteredSample(pt, 0f, 0f, 0f)
         }
 
+        val rawStepDist = hypot(rawWorldX - lastRawX, rawWorldY - lastRawY)
         val rawDx = rawWorldX - last.x
         val rawDy = rawWorldY - last.y
         val rawDist = hypot(rawDx, rawDy)
 
-        // Finer threshold for stylus preserves small cursive/print letters without losing loops.
-        val minDistDp = if (isStylus) 0.45f else 1.05f
+        val stab = stabilizationPercent.coerceIn(0, 100) / 100f
+        // When stabilization is 0%, only deduplicate sub-pixel digitizer jitter (~0.25dp) so every
+        // real hand movement, tight loop, accent, and corner is preserved intact.
+        val minDistDp = when {
+            isStylus && stab <= 0f -> 0.25f
+            isStylus -> 0.25f + 0.30f * stab
+            stab <= 0f -> 0.55f
+            else -> 0.55f + 0.65f * stab
+        }
         val minDistWorld = (minDistDp * density) / zoomScale.coerceAtLeast(0.25f)
-        if (rawDist < minDistWorld) return null
+        if (!forceInclude && rawStepDist < minDistWorld && rawDist < minDistWorld) return null
 
         val dt = max(1L, timestampMs - lastTimestampMs).toFloat()
         val safeDensity = density.coerceAtLeast(0.5f)
-        val rawSpeedDpPerMs = ((rawDist * zoomScale) / safeDensity) / dt
 
-        // Detect turning angle to protect corners and tight loops in small handwriting.
-        var cornerFactor = 0f
-        val prev = prevPoint
-        if (prev != null) {
-            val v1x = last.x - prev.x
-            val v1y = last.y - prev.y
-            val len1 = hypot(v1x, v1y)
-            if (len1 > 1e-4f) {
-                val cosTheta = ((v1x * rawDx + v1y * rawDy) / (len1 * rawDist)).coerceIn(-1f, 1f)
-                // Turns sharper than ~35 deg (cos < 0.82) ramp alpha rapidly toward 1.0.
-                if (cosTheta < 0.82f) {
-                    cornerFactor = ((0.82f - cosTheta) / 0.82f).coerceIn(0f, 1f)
+        val filteredX: Float
+        val filteredY: Float
+        if (stab <= 0f || forceInclude) {
+            // 0% stabilization (or stroke endpoint): keep exact captured stylus coordinates.
+            filteredX = rawWorldX
+            filteredY = rawWorldY
+        } else {
+            // Detect turning angle to protect sharp corners and tight loops even when stabilized.
+            var cornerFactor = 0f
+            val prev = prevPoint
+            if (prev != null && rawDist > 1e-4f) {
+                val v1x = last.x - prev.x
+                val v1y = last.y - prev.y
+                val len1 = hypot(v1x, v1y)
+                if (len1 > 1e-4f) {
+                    val cosTheta = ((v1x * rawDx + v1y * rawDy) / (len1 * rawDist)).coerceIn(-1f, 1f)
+                    if (cosTheta < 0.72f) {
+                        cornerFactor = ((0.72f - cosTheta) / 0.72f).coerceIn(0f, 1f)
+                    }
                 }
             }
+
+            // Monotonic stabilization strength: 0% -> alpha=1.0 (raw), 100% -> baseAlpha=0.28 (heavy).
+            val baseAlpha = (1f - 0.72f * stab).coerceIn(0.28f, 1f)
+            val alpha = (baseAlpha + (1f - baseAlpha) * cornerFactor * 0.85f).coerceIn(baseAlpha, 1f)
+            filteredX = last.x + rawDx * alpha
+            filteredY = last.y + rawDy * alpha
         }
 
-        // Slow, deliberate writing tracks the physical nib accurately without smoothing drift.
-        val slowPrecisionFactor = when {
-            rawSpeedDpPerMs <= 0.14f -> 1f
-            rawSpeedDpPerMs >= 0.50f -> 0f
-            else -> 1f - ((rawSpeedDpPerMs - 0.14f) / 0.36f)
-        }
-
-        val baseAlpha = if (isStylus) 0.92f else 0.76f
-        val boost = max(cornerFactor, slowPrecisionFactor * 0.90f)
-        val alpha = (baseAlpha + (1f - baseAlpha) * boost).coerceIn(baseAlpha, 1f)
-
-        val filteredX = last.x + rawDx * alpha
-        val filteredY = last.y + rawDy * alpha
         val stepDist = hypot(filteredX - last.x, filteredY - last.y)
 
         val vx = (filteredX - last.x) / dt
@@ -120,11 +133,13 @@ class AdaptiveStrokeSmoother {
 
         // Clamp single-step pressure spikes (characteristic of active capacitive styluses)
         val deltaW = (targetWeight - smoothedWeight).coerceIn(-0.16f, 0.16f)
-        smoothedWeight = (smoothedWeight + deltaW * 0.65f).coerceIn(0.22f, 1.32f)
+        smoothedWeight = (smoothedWeight + deltaW * 0.75f).coerceIn(0.22f, 1.32f)
 
         val next = StrokePoint(filteredX, filteredY, smoothedWeight)
         prevPoint = last
         lastPoint = next
+        lastRawX = rawWorldX
+        lastRawY = rawWorldY
         lastTimestampMs = timestampMs
 
         return FilteredSample(
@@ -169,12 +184,11 @@ class AdaptiveStrokeSmoother {
         speedDpPerMs: Float,
         isStylus: Boolean
     ): Float {
-        val velocityFactor = (1.08f - (speedDpPerMs * 0.22f)).coerceIn(0.64f, 1.10f)
         return if (isStylus) {
-            val clampedP = normalizeStylusPressure(rawPressure)
-            clampedP * 0.85f + velocityFactor * 0.15f
+            // Keep stylus pressure purely driven by physical pressure sensor (independent of speed/stabilization)
+            normalizeStylusPressure(rawPressure)
         } else {
-            velocityFactor
+            (1.08f - (speedDpPerMs * 0.22f)).coerceIn(0.64f, 1.10f)
         }
     }
 }

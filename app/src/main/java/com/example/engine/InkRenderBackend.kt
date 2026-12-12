@@ -45,7 +45,8 @@ data class FrontBufferDrawCommand(
     val density: Float,
     val zoomScale: Float,
     val panX: Float,
-    val panY: Float
+    val panY: Float,
+    val smoothingPercent: Int = 15
 )
 
 /**
@@ -166,7 +167,8 @@ class FrontBufferedSurfaceBackend(
                             penStyle = param.penStyle,
                             nibAngleDeg = param.nibAngleDeg,
                             density = param.density,
-                            opacity = param.opacity
+                            opacity = param.opacity,
+                            smoothingPercent = param.smoothingPercent
                         )
                         ac.restore()
                     }
@@ -400,7 +402,8 @@ class IncrementalCanvasBackend(
                         penStyle = command.penStyle,
                         nibAngleDeg = command.nibAngleDeg,
                         density = command.density,
-                        opacity = command.opacity
+                        opacity = command.opacity,
+                        smoothingPercent = command.smoothingPercent
                     )
                     ac.restore()
                 }
@@ -529,7 +532,8 @@ class DirectSurfaceBackend(
                         penStyle = command.penStyle,
                         nibAngleDeg = command.nibAngleDeg,
                         density = command.density,
-                        opacity = command.opacity
+                        opacity = command.opacity,
+                        smoothingPercent = command.smoothingPercent
                     )
                     ac.restore()
                 }

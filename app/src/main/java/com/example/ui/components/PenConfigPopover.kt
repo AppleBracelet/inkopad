@@ -1,5 +1,10 @@
 package com.example.ui.components
 
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Canvas
+import android.view.MotionEvent
+import android.view.View
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -36,6 +41,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,11 +51,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.example.engine.AdaptiveStrokeSmoother
 import com.example.model.ArtisticBrushStyle
 import com.example.model.EraserMode
 import com.example.model.HighlighterTip
+import com.example.model.InkStroke
 import com.example.model.PenConfig
 import com.example.model.PenStyle
+import com.example.model.StrokePoint
+import com.example.ui.canvas.InkStrokeRenderer
 import com.example.ui.theme.LocalEInkStyle
 import com.example.ui.theme.LocalStrings
 import kotlin.math.roundToInt
@@ -71,6 +82,8 @@ fun PenConfigPopover(
     onUpdateColorSlot: (Int, Long) -> Unit,
     onResetPalette: () -> Unit,
     onTogglePressureSensitivity: (Boolean) -> Unit,
+    onUpdateSmoothing: (Int) -> Unit = {},
+    onUpdateStabilization: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val eInkStyle = LocalEInkStyle.current
@@ -311,25 +324,26 @@ fun PenConfigPopover(
                 }
             }
 
-            // Pressure sensitivity right inside Pen popover
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onTogglePressureSensitivity(!pressureSensitivity) },
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = strings.pressureSensitivity,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Switch(
-                    checked = pressureSensitivity,
-                    onCheckedChange = onTogglePressureSensitivity,
-                    modifier = Modifier.testTag("popover_pressure_switch")
-                )
-            }
+            // Independent Smoothing (0-100%), Stabilization (0-100%), Pressure + Live Test Scratchpad
+            val activePenTuning = penConfig.activePenTuning()
+            StrokeDynamicsAndScratchpadSection(
+                smoothingPercent = activePenTuning.smoothingPercent,
+                stabilizationPercent = activePenTuning.stabilizationPercent,
+                usePressure = pressureSensitivity,
+                showPressureToggle = true,
+                onUpdateSmoothing = onUpdateSmoothing,
+                onUpdateStabilization = onUpdateStabilization,
+                onTogglePressure = onTogglePressureSensitivity,
+                previewColorArgb = selectedColorArgb,
+                previewWidthDp = selectedWidth,
+                previewPenStyle = penConfig.penStyle,
+                previewNibAngleDeg = penConfig.nibAngleDeg,
+                previewOpacity = 1f,
+                previewIsHighlighter = false,
+                previewHighlighterTip = HighlighterTip.ROUND,
+                previewBrushStyle = null,
+                testTagPrefix = "pen"
+            )
 
             HorizontalDivider(thickness = borderWidth, color = MaterialTheme.colorScheme.outline)
 
@@ -630,6 +644,9 @@ fun BrushConfigPopover(
     onSelectColor: (Long) -> Unit,
     onUpdateWidth: (Float) -> Unit,
     onUpdateOpacity: (Float) -> Unit,
+    onUpdateSmoothing: (Int) -> Unit = {},
+    onUpdateStabilization: (Int) -> Unit = {},
+    onTogglePressure: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val eInkStyle = LocalEInkStyle.current
@@ -827,6 +844,28 @@ fun BrushConfigPopover(
                     onResetAll = { onSelectColor(0xFF1F2937L) }
                 )
             }
+
+            HorizontalDivider(thickness = borderWidth, color = MaterialTheme.colorScheme.outline)
+
+            val activeBrushTuning = penConfig.activeBrushTuning()
+            StrokeDynamicsAndScratchpadSection(
+                smoothingPercent = activeBrushTuning.smoothingPercent,
+                stabilizationPercent = activeBrushTuning.stabilizationPercent,
+                usePressure = activeBrushTuning.usePressure,
+                showPressureToggle = true,
+                onUpdateSmoothing = onUpdateSmoothing,
+                onUpdateStabilization = onUpdateStabilization,
+                onTogglePressure = onTogglePressure,
+                previewColorArgb = penConfig.brushColorArgb,
+                previewWidthDp = penConfig.brushWidthDp,
+                previewPenStyle = PenStyle.PEN,
+                previewNibAngleDeg = penConfig.nibAngleDeg,
+                previewOpacity = penConfig.brushOpacity,
+                previewIsHighlighter = false,
+                previewHighlighterTip = HighlighterTip.ROUND,
+                previewBrushStyle = penConfig.brushStyle,
+                testTagPrefix = "brush"
+            )
         }
     }
 }
@@ -1084,6 +1123,344 @@ private fun StepButton(
                 tint = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.size(18.dp)
             )
+        }
+    }
+}
+
+@Composable
+private fun StrokeDynamicsAndScratchpadSection(
+    smoothingPercent: Int,
+    stabilizationPercent: Int,
+    usePressure: Boolean,
+    showPressureToggle: Boolean,
+    onUpdateSmoothing: (Int) -> Unit,
+    onUpdateStabilization: (Int) -> Unit,
+    onTogglePressure: (Boolean) -> Unit,
+    previewColorArgb: Long,
+    previewWidthDp: Float,
+    previewPenStyle: PenStyle,
+    previewNibAngleDeg: Float,
+    previewOpacity: Float,
+    previewIsHighlighter: Boolean,
+    previewHighlighterTip: HighlighterTip,
+    previewBrushStyle: ArtisticBrushStyle?,
+    testTagPrefix: String
+) {
+    val eInkStyle = LocalEInkStyle.current
+    val strings = LocalStrings.current
+    var clearScratchpadCounter by remember { mutableIntStateOf(0) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // 1. Smoothing (0-100%, 0% = raw polyline)
+        PercentTuningRow(
+            title = if (strings.isEnglish) "Smoothing" else "Suavizado",
+            percent = smoothingPercent,
+            highContrast = eInkStyle.highContrast,
+            testTagPrefix = "${testTagPrefix}_smoothing",
+            onChange = onUpdateSmoothing
+        )
+
+        // 2. Stabilization (0-100%, 0% = zero coordinate lag)
+        PercentTuningRow(
+            title = if (strings.isEnglish) "Stabilization" else "Estabilización",
+            percent = stabilizationPercent,
+            highContrast = eInkStyle.highContrast,
+            testTagPrefix = "${testTagPrefix}_stabilization",
+            onChange = onUpdateStabilization
+        )
+
+        // 3. Independent Pressure Sensitivity toggle
+        if (showPressureToggle) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onTogglePressure(!usePressure) },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = strings.pressureSensitivity,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Switch(
+                    checked = usePressure,
+                    onCheckedChange = onTogglePressure,
+                    modifier = Modifier.testTag(
+                        if (testTagPrefix == "pen") "popover_pressure_switch"
+                        else "${testTagPrefix}_pressure_switch"
+                    )
+                )
+            }
+        }
+
+        // 4. Mini interactive test scratchpad
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (strings.isEnglish) "Test pad (write here)" else "Zona de prueba (escribe aquí)",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            TextButton(
+                onClick = { clearScratchpadCounter++ },
+                modifier = Modifier.testTag("${testTagPrefix}_scratchpad_clear")
+            ) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.size(4.dp))
+                Text(
+                    text = if (strings.isEnglish) "Clear" else "Limpiar",
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+        }
+
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(112.dp)
+                .testTag("${testTagPrefix}_test_scratchpad"),
+            shape = RoundedCornerShape(10.dp),
+            color = Color.White,
+            border = BorderStroke(if (eInkStyle.highContrast) 1.8.dp else 1.dp, MaterialTheme.colorScheme.outline),
+            tonalElevation = 0.dp
+        ) {
+            AndroidView(
+                modifier = Modifier.fillMaxWidth(),
+                factory = { ctx -> BrushTestScratchpadView(ctx) },
+                update = { pad ->
+                    pad.updateConfig(
+                        colorArgb = previewColorArgb,
+                        widthDp = previewWidthDp,
+                        penStyle = previewPenStyle,
+                        nibAngleDeg = previewNibAngleDeg,
+                        opacity = previewOpacity,
+                        isHighlighter = previewIsHighlighter,
+                        highlighterTip = previewHighlighterTip,
+                        brushStyle = previewBrushStyle,
+                        usePressure = usePressure,
+                        smoothingPercent = smoothingPercent,
+                        stabilizationPercent = stabilizationPercent,
+                        clearSignal = clearScratchpadCounter
+                    )
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun PercentTuningRow(
+    title: String,
+    percent: Int,
+    highContrast: Boolean,
+    testTagPrefix: String,
+    onChange: (Int) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "$title: ${if (percent == 0) "OFF (0%)" else "$percent%"}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StepButton(
+                    icon = Icons.Rounded.Remove,
+                    contentDescription = "Reducir $title",
+                    highContrast = highContrast,
+                    testTag = "${testTagPrefix}_minus",
+                    onClick = { onChange((percent - 10).coerceAtLeast(0)) }
+                )
+                StepButton(
+                    icon = Icons.Rounded.Add,
+                    contentDescription = "Aumentar $title",
+                    highContrast = highContrast,
+                    testTag = "${testTagPrefix}_plus",
+                    onClick = { onChange((percent + 10).coerceAtMost(100)) }
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            listOf(0 to "OFF", 15 to "15%", 35 to "35%", 65 to "65%", 100 to "100%").forEach { (preset, label) ->
+                val active = kotlin.math.abs(percent - preset) <= 4
+                TapOptionButton(
+                    selected = active,
+                    highContrast = highContrast,
+                    testTag = "${testTagPrefix}_$preset",
+                    onClick = { onChange(preset) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(30.dp)
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Lightweight interactive scratchpad hosted inside Pen / Brush popovers so the user can
+ * immediately test smoothing, stabilization, pressure, and width using the exact same
+ * [AdaptiveStrokeSmoother] and [InkStrokeRenderer] pipeline before applying to the main canvas.
+ */
+private class BrushTestScratchpadView(context: Context) : View(context) {
+    private val density = resources.displayMetrics.density
+    private val renderer = InkStrokeRenderer()
+    private val smoother = AdaptiveStrokeSmoother()
+    private val completedStrokes = ArrayList<InkStroke>()
+    private val activePoints = ArrayList<StrokePoint>(128)
+    private var isDrawing = false
+
+    private var colorArgb: Long = 0xFF111111L
+    private var widthDp: Float = 4.5f
+    private var penStyle: PenStyle = PenStyle.PEN
+    private var nibAngleDeg: Float = 40f
+    private var opacity: Float = 1f
+    private var isHighlighter: Boolean = false
+    private var highlighterTip: HighlighterTip = HighlighterTip.ROUND
+    private var brushStyle: ArtisticBrushStyle? = null
+    private var usePressure: Boolean = true
+    private var smoothingPercent: Int = 10
+    private var stabilizationPercent: Int = 0
+    private var lastClearSignal: Int = 0
+
+    fun updateConfig(
+        colorArgb: Long,
+        widthDp: Float,
+        penStyle: PenStyle,
+        nibAngleDeg: Float,
+        opacity: Float,
+        isHighlighter: Boolean,
+        highlighterTip: HighlighterTip,
+        brushStyle: ArtisticBrushStyle?,
+        usePressure: Boolean,
+        smoothingPercent: Int,
+        stabilizationPercent: Int,
+        clearSignal: Int
+    ) {
+        this.colorArgb = colorArgb
+        this.widthDp = widthDp
+        this.penStyle = penStyle
+        this.nibAngleDeg = nibAngleDeg
+        this.opacity = opacity
+        this.isHighlighter = isHighlighter
+        this.highlighterTip = highlighterTip
+        this.brushStyle = brushStyle
+        this.usePressure = usePressure
+        this.smoothingPercent = smoothingPercent.coerceIn(0, 100)
+        this.stabilizationPercent = stabilizationPercent.coerceIn(0, 100)
+        if (clearSignal != lastClearSignal) {
+            lastClearSignal = clearSignal
+            completedStrokes.clear()
+            activePoints.clear()
+            isDrawing = false
+            invalidate()
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val isStylus = event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                parent?.requestDisallowInterceptTouchEvent(true)
+                requestUnbufferedDispatch(event)
+                isDrawing = true
+                activePoints.clear()
+                val first = smoother.reset(event.x, event.y, event.pressure, event.eventTime, isStylus)
+                activePoints.add(first)
+                invalidate()
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!isDrawing) return true
+                for (h in 0 until event.historySize) {
+                    smoother.processSample(
+                        rawWorldX = event.getHistoricalX(h),
+                        rawWorldY = event.getHistoricalY(h),
+                        rawPressure = event.getHistoricalPressure(h),
+                        timestampMs = event.getHistoricalEventTime(h),
+                        isStylus = isStylus,
+                        density = density,
+                        zoomScale = 1f,
+                        stabilizationPercent = stabilizationPercent
+                    )?.let { activePoints.add(it.point) }
+                }
+                smoother.processSample(
+                    rawWorldX = event.x,
+                    rawWorldY = event.y,
+                    rawPressure = event.pressure,
+                    timestampMs = event.eventTime,
+                    isStylus = isStylus,
+                    density = density,
+                    zoomScale = 1f,
+                    stabilizationPercent = stabilizationPercent
+                )?.let { activePoints.add(it.point) }
+                invalidate()
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (isDrawing) {
+                    smoother.processSample(
+                        rawWorldX = event.x,
+                        rawWorldY = event.y,
+                        rawPressure = event.pressure,
+                        timestampMs = event.eventTime,
+                        isStylus = isStylus,
+                        density = density,
+                        zoomScale = 1f,
+                        stabilizationPercent = stabilizationPercent,
+                        forceInclude = true
+                    )?.let { activePoints.add(it.point) }
+                    if (activePoints.isNotEmpty()) {
+                        completedStrokes.add(buildCurrentStroke(activePoints.toList()))
+                        if (completedStrokes.size > 24) completedStrokes.removeAt(0)
+                    }
+                    activePoints.clear()
+                    isDrawing = false
+                    invalidate()
+                }
+            }
+        }
+        return true
+    }
+
+    private fun buildCurrentStroke(pts: List<StrokePoint>): InkStroke = InkStroke(
+        points = pts,
+        colorArgb = colorArgb,
+        widthDp = widthDp,
+        usePressure = usePressure,
+        penStyle = penStyle,
+        nibAngleDeg = nibAngleDeg,
+        opacity = opacity,
+        isHighlighter = isHighlighter,
+        highlighterTip = highlighterTip,
+        brushStyle = brushStyle,
+        smoothingPercent = smoothingPercent
+    )
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        canvas.drawColor(android.graphics.Color.WHITE)
+        for (s in completedStrokes) {
+            renderer.drawStroke(canvas, s, density, scale = 1f)
+        }
+        if (isDrawing && activePoints.isNotEmpty()) {
+            renderer.drawStroke(canvas, buildCurrentStroke(activePoints), density, scale = 1f)
         }
     }
 }

@@ -89,7 +89,10 @@ import java.util.Locale
 @Composable
 fun DiscardConfirmDialog(
     isSavedDocument: Boolean,
+    hasUnsavedChanges: Boolean = true,
+    hasCanvasContent: Boolean = true,
     onSaveChanges: () -> Unit,
+    onClearCanvas: () -> Unit = {},
     onDiscardChanges: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -101,23 +104,29 @@ fun DiscardConfirmDialog(
         tonalElevation = 0.dp,
         title = {
             Text(
-                text = strings.unsavedChangesTitle,
+                text = if (hasUnsavedChanges) {
+                    strings.unsavedChangesTitle
+                } else if (strings.isEnglish) {
+                    "Canvas options"
+                } else {
+                    "Opciones del lienzo"
+                },
                 style = MaterialTheme.typography.titleLarge
             )
         },
         text = {
             Text(
                 text = if (strings.isEnglish) {
-                    if (isSavedDocument) {
-                        "You have unsaved changes. Discarding them restores the last saved version without deleting your original drawing."
-                    } else {
-                        "You have unsaved changes on this canvas. What would you like to do?"
+                    when {
+                        hasUnsavedChanges && isSavedDocument -> "You can save, clear the entire canvas (undoable), or discard unsaved changes without deleting your original drawing."
+                        hasUnsavedChanges -> "You have unsaved changes on this canvas. What would you like to do?"
+                        else -> "What would you like to do with this canvas?"
                     }
                 } else {
-                    if (isSavedDocument) {
-                        "Tienes cambios sin guardar. Descartarlos restaurará la última versión guardada sin eliminar tu dibujo original."
-                    } else {
-                        "Tienes cambios sin guardar en este lienzo. ¿Qué deseas hacer?"
+                    when {
+                        hasUnsavedChanges && isSavedDocument -> "Puedes guardar, borrar todo el lienzo (se puede deshacer) o descartar los cambios sin eliminar tu dibujo original."
+                        hasUnsavedChanges -> "Tienes cambios sin guardar en este lienzo. ¿Qué deseas hacer?"
+                        else -> "¿Qué deseas hacer con este lienzo?"
                     }
                 },
                 style = MaterialTheme.typography.bodyLarge
@@ -128,34 +137,55 @@ fun DiscardConfirmDialog(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Button(
-                    onClick = onSaveChanges,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("unsaved_save_button"),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(strings.saveChangesAction)
+                if (hasUnsavedChanges) {
+                    Button(
+                        onClick = onSaveChanges,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("unsaved_save_button"),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(strings.saveChangesAction)
+                    }
                 }
-                OutlinedButton(
-                    onClick = onDiscardChanges,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("confirm_discard_button"),
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(
-                        width = if (eInkStyle.highContrast) 2.dp else 1.dp,
-                        color = MaterialTheme.colorScheme.error
-                    ),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error
-                    )
-                ) {
-                    Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(strings.discardChangesAction)
+                if (hasCanvasContent) {
+                    OutlinedButton(
+                        onClick = onClearCanvas,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("confirm_clear_canvas_button"),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(
+                            width = if (eInkStyle.highContrast) 2.dp else 1.dp,
+                            color = MaterialTheme.colorScheme.error
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        )
+                    ) {
+                        Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (strings.isEnglish) "Clear entire canvas" else "Borrar todo el lienzo")
+                    }
+                }
+                if (hasUnsavedChanges) {
+                    OutlinedButton(
+                        onClick = onDiscardChanges,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("confirm_discard_button"),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(
+                            width = if (eInkStyle.highContrast) 2.dp else 1.dp,
+                            color = MaterialTheme.colorScheme.outline
+                        )
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(strings.discardChangesAction)
+                    }
                 }
                 TextButton(
                     onClick = onDismiss,
@@ -300,11 +330,14 @@ fun ApproveEmbedDialog(
     preferredCompanion: CompanionApp,
     includeTemplateInExport: Boolean,
     hasObsidianVaultLinked: Boolean,
+    hasLocalExportFolderLinked: Boolean = false,
     isAppInstalled: (String?) -> Boolean,
     onTitleChanged: (String) -> Unit,
     onSelectCompanion: (CompanionApp) -> Unit,
     onToggleIncludeTemplate: (Boolean) -> Unit,
     onPickObsidianVaultFolder: () -> Unit,
+    onPickLocalExportFolder: () -> Unit = {},
+    onSaveToLocalFolder: () -> Unit = {},
     onCreateObsidianNote: () -> Unit,
     onExportEditableSvg: () -> Unit,
     onCopyEditDeepLink: () -> Unit,
@@ -455,12 +488,45 @@ fun ApproveEmbedDialog(
                         onCheckedChange = onToggleIncludeTemplate
                     )
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onSaveToLocalFolder,
+                        enabled = !isSaving,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("save_to_local_folder_button"),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (strings.isEnglish) {
+                                if (hasLocalExportFolderLinked) "Save to local folder" else "Save locally (Pictures)"
+                            } else {
+                                if (hasLocalExportFolderLinked) "Guardar en carpeta local" else "Guardar en carpeta local"
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onPickLocalExportFolder,
+                        enabled = !isSaving,
+                        modifier = Modifier.testTag("pick_local_export_folder_button"),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(if (hasLocalExportFolderLinked) strings.changeFolder else strings.pickFolder)
+                    }
+                }
             }
         },
         confirmButton = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 val saveDirectlyWithoutShare = isExternalEditSession ||
                     (selectedTarget == CompanionApp.OBSIDIAN && hasObsidianVaultLinked)
@@ -808,6 +874,7 @@ fun LibraryAndSettingsSheet(
     onSetInkEngineMode: (InkEngineMode) -> Unit,
     onSetMotionPredictionEnabled: (Boolean) -> Unit,
     onSetShowPerformanceHud: (Boolean) -> Unit,
+    onSetShowRawStrokeDiagnostic: (Boolean) -> Unit = {},
     onCopyDiagnostics: (String) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1169,6 +1236,18 @@ fun LibraryAndSettingsSheet(
                         checked = preferences.showPerformanceHud,
                         testTag = "switch_performance_hud",
                         onCheckedChange = onSetShowPerformanceHud
+                    )
+
+                    SettingToggleRow(
+                        title = if (strings.isEnglish) "Diagnostic: compare raw vs processed" else "Diagnóstico: comparar raw vs procesado",
+                        subtitle = if (strings.isEnglish) {
+                            "Draws original captured stylus points (blue dots / red line) over the processed stroke"
+                        } else {
+                            "Superpone los puntos originales del stylus (puntos azules / línea roja) sobre el trazo procesado"
+                        },
+                        checked = preferences.showRawStrokeDiagnostic,
+                        testTag = "switch_raw_stroke_diagnostic",
+                        onCheckedChange = onSetShowRawStrokeDiagnostic
                     )
 
                     // Bigme / E-Ink Hardware Capability Diagnostic Card

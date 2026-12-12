@@ -76,9 +76,15 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -162,6 +168,7 @@ fun InkNoteApp(viewModel: InkNoteViewModel) {
     val onPalmRejected = remember(viewModel) { { viewModel.onPalmRejected() } }
     val onActiveLayerBlocked = remember(viewModel) { { viewModel.onActiveLayerBlocked() } }
     val onCanvasInteractStart = remember(viewModel) { { viewModel.dismissPopovers() } }
+    val onStylusActivity = remember(viewModel) { { viewModel.recordStylusActivity() } }
     val onBigmeProbeUpdated = remember(viewModel) { { report: com.example.engine.BigmeProbeReport -> viewModel.updateBigmeProbeReport(report) } }
     val onHardwareRefreshFallbackNeeded = remember(viewModel) { { viewModel.triggerSoftwareFlashFallback() } }
 
@@ -182,6 +189,32 @@ fun InkNoteApp(viewModel: InkNoteViewModel) {
     val context = LocalContext.current
     val density = LocalDensity.current.density
     val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+    var lastBackPressMs by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(uiState.isFullscreen) {
+        val window = (context as? Activity)?.window ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (uiState.isFullscreen) {
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    val openLocalExportFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, flags)
+            }
+            viewModel.setLocalExportFolderUri(uri)
+        }
+    }
 
     val openVaultLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -262,9 +295,10 @@ fun InkNoteApp(viewModel: InkNoteViewModel) {
         }
     }
 
-    BackHandler(
-        enabled = isAnyOverlayOpen || uiState.isFullscreen
-    ) {
+    // Always-on Back guard prevents Bigme's native left-to-right edge "Go Back" gesture from
+    // kicking the user out of the app mid-stroke (ignores Back within 1.8s of stylus activity
+    // and requires a deliberate double-Back within 2s to exit).
+    BackHandler(enabled = true) {
         when {
             uiState.pendingSyncConflict != null -> viewModel.dismissSyncConflict()
             uiState.isVersionHistoryOpen -> viewModel.closeVersionHistory()
@@ -274,6 +308,26 @@ fun InkNoteApp(viewModel: InkNoteViewModel) {
             uiState.isLibraryOpen -> viewModel.setLibraryOpen(false)
             isAnyOverlayOpen -> viewModel.dismissPopovers()
             uiState.isFullscreen -> viewModel.toggleFullscreen()
+            viewModel.wasStylusRecentlyActive(1800L) -> {
+                // Swallow accidental edge-back gesture triggered while writing with stylus
+            }
+            else -> {
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - lastBackPressMs < 2000L) {
+                    (context as? Activity)?.finish()
+                } else {
+                    lastBackPressMs = now
+                    val msg = if (preferences.language == com.example.model.AppLanguage.ENGLISH) {
+                        "Press Back again to exit"
+                    } else {
+                        "Pulsa Atrás otra vez para salir"
+                    }
+                    coroutineScope.launch {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+                    }
+                }
+            }
         }
     }
 
@@ -357,6 +411,9 @@ fun InkNoteApp(viewModel: InkNoteViewModel) {
                         .weight(1f)
                         .fillMaxWidth()
                 ) {
+                    val activePenTuning = preferences.penConfig.activePenTuning()
+                    val activeBrushTuning = preferences.penConfig.activeBrushTuning()
+                    val activeHighlighterTuning = preferences.penConfig.highlighterTuning()
                     InkCanvas(
                         strokes = uiState.strokes,
                         pageImages = uiState.pageImages,
@@ -385,7 +442,15 @@ fun InkNoteApp(viewModel: InkNoteViewModel) {
                         brushColorArgb = preferences.penConfig.brushColorArgb,
                         brushWidthDp = preferences.penConfig.brushWidthDp,
                         brushOpacity = preferences.penConfig.brushOpacity,
-                        pressureSensitivity = preferences.pressureSensitivity,
+                        pressureSensitivity = activePenTuning.usePressure,
+                        penSmoothingPercent = activePenTuning.smoothingPercent,
+                        penStabilizationPercent = activePenTuning.stabilizationPercent,
+                        highlighterSmoothingPercent = activeHighlighterTuning.smoothingPercent,
+                        highlighterStabilizationPercent = activeHighlighterTuning.stabilizationPercent,
+                        brushSmoothingPercent = activeBrushTuning.smoothingPercent,
+                        brushStabilizationPercent = activeBrushTuning.stabilizationPercent,
+                        brushUsePressure = activeBrushTuning.usePressure,
+                        showRawStrokeDiagnostic = preferences.showRawStrokeDiagnostic,
                         palmRejectionMode = preferences.palmRejectionMode,
                         selectionMode = uiState.selectionMode,
                         highContrastTheme = preferences.highContrastTheme,
@@ -413,6 +478,7 @@ fun InkNoteApp(viewModel: InkNoteViewModel) {
                         onPalmRejected = onPalmRejected,
                         onActiveLayerBlocked = onActiveLayerBlocked,
                         onCanvasInteractStart = onCanvasInteractStart,
+                        onStylusActivity = onStylusActivity,
                         onBigmeProbeUpdated = onBigmeProbeUpdated,
                         onHardwareRefreshFallbackNeeded = onHardwareRefreshFallbackNeeded,
                         modifier = Modifier.fillMaxSize()
@@ -461,9 +527,10 @@ fun InkNoteApp(viewModel: InkNoteViewModel) {
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             contentAlignment = Alignment.TopStart
                         ) {
+                            val penToolKey = PenConfig.penKey(preferences.penConfig.penStyle)
                             PenConfigPopover(
                                 penConfig = preferences.penConfig,
-                                pressureSensitivity = preferences.pressureSensitivity,
+                                pressureSensitivity = preferences.penConfig.activePenTuning().usePressure,
                                 onSelectPenStyle = { viewModel.setPenStyle(it) },
                                 onUpdateNibAngle = { viewModel.setNibAngleDeg(it) },
                                 onSelectWidthSlot = { viewModel.selectWidthSlot(it) },
@@ -471,7 +538,9 @@ fun InkNoteApp(viewModel: InkNoteViewModel) {
                                 onSelectColorSlot = { viewModel.selectColorSlot(it) },
                                 onUpdateColorSlot = { idx, argb -> viewModel.updateColorSlot(idx, argb) },
                                 onResetPalette = { viewModel.resetPaletteDefaults() },
-                                onTogglePressureSensitivity = { viewModel.setPressureSensitivity(it) }
+                                onTogglePressureSensitivity = { viewModel.setToolPressure(penToolKey, it) },
+                                onUpdateSmoothing = { viewModel.setToolSmoothing(penToolKey, it) },
+                                onUpdateStabilization = { viewModel.setToolStabilization(penToolKey, it) }
                             )
                         }
                     }
@@ -502,12 +571,16 @@ fun InkNoteApp(viewModel: InkNoteViewModel) {
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             contentAlignment = Alignment.TopStart
                         ) {
+                            val brushToolKey = PenConfig.brushKey(preferences.penConfig.brushStyle)
                             BrushConfigPopover(
                                 penConfig = preferences.penConfig,
                                 onSelectBrushStyle = { viewModel.setBrushStyle(it) },
                                 onSelectColor = { viewModel.setBrushColor(it) },
                                 onUpdateWidth = { viewModel.setBrushWidth(it) },
-                                onUpdateOpacity = { viewModel.setBrushOpacity(it) }
+                                onUpdateOpacity = { viewModel.setBrushOpacity(it) },
+                                onUpdateSmoothing = { viewModel.setToolSmoothing(brushToolKey, it) },
+                                onUpdateStabilization = { viewModel.setToolStabilization(brushToolKey, it) },
+                                onTogglePressure = { viewModel.setToolPressure(brushToolKey, it) }
                             )
                         }
                     }
@@ -630,7 +703,10 @@ fun InkNoteApp(viewModel: InkNoteViewModel) {
         if (uiState.isDiscardDialogOpen) {
             DiscardConfirmDialog(
                 isSavedDocument = uiState.isSavedDocument,
+                hasUnsavedChanges = uiState.hasUnsavedChanges,
+                hasCanvasContent = uiState.strokes.isNotEmpty() || uiState.pageImages.isNotEmpty(),
                 onSaveChanges = { viewModel.saveFromDiscardDialog() },
+                onClearCanvas = { viewModel.clearCurrentPageCanvas() },
                 onDiscardChanges = { viewModel.discardChanges() },
                 onDismiss = { viewModel.closeDiscardDialog() }
             )
@@ -679,11 +755,14 @@ fun InkNoteApp(viewModel: InkNoteViewModel) {
                 preferredCompanion = preferences.preferredCompanion,
                 includeTemplateInExport = preferences.includeTemplateInExport,
                 hasObsidianVaultLinked = preferences.obsidianVaultTreeUri != null,
+                hasLocalExportFolderLinked = preferences.localExportFolderTreeUri != null,
                 isAppInstalled = { pkg -> viewModel.exporter.isAppInstalled(pkg) },
                 onTitleChanged = { viewModel.updateTitle(it) },
                 onSelectCompanion = { viewModel.setPreferredCompanion(it) },
                 onToggleIncludeTemplate = { viewModel.setIncludeTemplateInExport(it) },
                 onPickObsidianVaultFolder = { openVaultLauncher.launch(null) },
+                onPickLocalExportFolder = { openLocalExportFolderLauncher.launch(null) },
+                onSaveToLocalFolder = { viewModel.saveToLocalFolder(density) },
                 onCreateObsidianNote = {
                     viewModel.approveAndEmbed(
                         targetApp = com.example.model.CompanionApp.OBSIDIAN,
@@ -739,6 +818,7 @@ fun InkNoteApp(viewModel: InkNoteViewModel) {
                 onSetInkEngineMode = { viewModel.setInkEngineMode(it) },
                 onSetMotionPredictionEnabled = { viewModel.setMotionPredictionEnabled(it) },
                 onSetShowPerformanceHud = { viewModel.setShowPerformanceHud(it) },
+                onSetShowRawStrokeDiagnostic = { viewModel.setShowRawStrokeDiagnostic(it) },
                 onCopyDiagnostics = { text ->
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     clipboard.setPrimaryClip(ClipData.newPlainText("Inkopad Bigme Diagnostics", text))

@@ -56,6 +56,14 @@ fun InkCanvas(
     brushWidthDp: Float,
     brushOpacity: Float,
     pressureSensitivity: Boolean,
+    penSmoothingPercent: Int = 10,
+    penStabilizationPercent: Int = 0,
+    highlighterSmoothingPercent: Int = 10,
+    highlighterStabilizationPercent: Int = 0,
+    brushSmoothingPercent: Int = 15,
+    brushStabilizationPercent: Int = 10,
+    brushUsePressure: Boolean = pressureSensitivity,
+    showRawStrokeDiagnostic: Boolean = false,
     palmRejectionMode: PalmRejectionMode,
     selectionMode: SelectionMode,
     highContrastTheme: Boolean,
@@ -83,6 +91,7 @@ fun InkCanvas(
     onPalmRejected: () -> Unit,
     onActiveLayerBlocked: () -> Unit,
     onCanvasInteractStart: () -> Unit,
+    onStylusActivity: () -> Unit = {},
     onBigmeProbeUpdated: (BigmeProbeReport) -> Unit,
     onHardwareRefreshFallbackNeeded: () -> Unit,
     modifier: Modifier = Modifier
@@ -112,6 +121,7 @@ fun InkCanvas(
             view.onPalmRejected = onPalmRejected
             view.onActiveLayerBlocked = onActiveLayerBlocked
             view.onCanvasInteractStart = onCanvasInteractStart
+            view.onStylusActivity = onStylusActivity
             view.onBigmeProbeUpdated = onBigmeProbeUpdated
             view.onHardwareRefreshFallbackNeeded = onHardwareRefreshFallbackNeeded
 
@@ -144,6 +154,14 @@ fun InkCanvas(
                 brushWidthDp = brushWidthDp,
                 brushOpacity = brushOpacity,
                 pressureSensitivity = pressureSensitivity,
+                penSmoothingPercent = penSmoothingPercent,
+                penStabilizationPercent = penStabilizationPercent,
+                highlighterSmoothingPercent = highlighterSmoothingPercent,
+                highlighterStabilizationPercent = highlighterStabilizationPercent,
+                brushSmoothingPercent = brushSmoothingPercent,
+                brushStabilizationPercent = brushStabilizationPercent,
+                brushUsePressure = brushUsePressure,
+                showRawStrokeDiagnostic = showRawStrokeDiagnostic,
                 palmRejectionMode = palmRejectionMode,
                 selectionMode = selectionMode,
                 highContrastTheme = highContrastTheme,

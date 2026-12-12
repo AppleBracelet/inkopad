@@ -23,6 +23,7 @@ import com.example.model.PalmRejectionMode
 import com.example.model.PaperTemplate
 import com.example.model.PenConfig
 import com.example.model.PenStyle
+import com.example.model.StrokeTuning
 import com.example.model.TemplateSpacing
 import com.example.model.ToolbarSize
 import com.example.model.TouchInputMode
@@ -68,14 +69,20 @@ class PreferencesRepository(private val context: Context) {
         val PREFERRED_COMPANION = stringPreferencesKey("preferred_companion")
         val OBSIDIAN_VAULT_URI = stringPreferencesKey("obsidian_vault_uri")
         val SYNCTHING_FOLDER_URI = stringPreferencesKey("syncthing_folder_uri")
+        val LOCAL_EXPORT_FOLDER_URI = stringPreferencesKey("local_export_folder_uri")
         val INCLUDE_TEMPLATE_EXPORT = booleanPreferencesKey("include_template_export")
         val PRESSURE_SENSITIVITY = booleanPreferencesKey("pressure_sensitivity")
         val INK_ENGINE_MODE = stringPreferencesKey("ink_engine_mode")
         val FRONT_BUFFER_ENABLED = booleanPreferencesKey("front_buffer_enabled")
         val MOTION_PREDICTION_ENABLED = booleanPreferencesKey("motion_prediction_enabled")
         val SHOW_PERFORMANCE_HUD = booleanPreferencesKey("show_performance_hud")
+        val SHOW_RAW_STROKE_DIAGNOSTIC = booleanPreferencesKey("show_raw_stroke_diagnostic")
         val DEFAULT_TEMPLATE = stringPreferencesKey("default_template")
         val DEFAULT_SPACING = stringPreferencesKey("default_spacing")
+
+        fun smoothingKey(toolKey: String) = intPreferencesKey("tuning_smooth_$toolKey")
+        fun stabilizationKey(toolKey: String) = intPreferencesKey("tuning_stab_$toolKey")
+        fun pressureKey(toolKey: String) = booleanPreferencesKey("tuning_press_$toolKey")
     }
 
     val preferencesFlow: Flow<AppPreferencesState> = context.dataStore.data.map { prefs ->
@@ -95,6 +102,16 @@ class PreferencesRepository(private val context: Context) {
         val penStyle = PenStyle.entries.firstOrNull {
             it.name == prefs[Keys.PEN_STYLE]
         } ?: PenStyle.PEN
+        val globalPressureDefault = prefs[Keys.PRESSURE_SENSITIVITY] ?: true
+        val toolTunings = buildMap {
+            for (toolKey in PenConfig.ALL_TUNING_KEYS) {
+                val def = PenConfig.DEFAULT_TOOL_TUNINGS[toolKey] ?: StrokeTuning()
+                val smooth = (prefs[Keys.smoothingKey(toolKey)] ?: def.smoothingPercent).coerceIn(0, 100)
+                val stab = (prefs[Keys.stabilizationKey(toolKey)] ?: def.stabilizationPercent).coerceIn(0, 100)
+                val press = prefs[Keys.pressureKey(toolKey)] ?: if (toolKey == PenConfig.KEY_HIGHLIGHTER) false else globalPressureDefault
+                put(toolKey, StrokeTuning(smoothingPercent = smooth, stabilizationPercent = stab, usePressure = press))
+            }
+        }
         val penConfig = PenConfig(
             penStyle = penStyle,
             nibAngleDeg = (prefs[Keys.NIB_ANGLE] ?: 40f).coerceIn(15f, 75f),
@@ -113,7 +130,8 @@ class PreferencesRepository(private val context: Context) {
             } ?: ArtisticBrushStyle.CHARCOAL,
             brushWidthDp = (prefs[Keys.BRUSH_WIDTH] ?: 14.0f).coerceIn(3f, 44f),
             brushColorArgb = prefs[Keys.BRUSH_COLOR] ?: 0xFF1F2937L,
-            brushOpacity = (prefs[Keys.BRUSH_OPACITY] ?: 0.85f).coerceIn(0.15f, 1.0f)
+            brushOpacity = (prefs[Keys.BRUSH_OPACITY] ?: 0.85f).coerceIn(0.15f, 1.0f),
+            toolTunings = toolTunings
         )
         val highContrastLegacy = prefs[Keys.HIGH_CONTRAST] ?: false
         val themeMode = AppThemeMode.entries.firstOrNull {
@@ -150,14 +168,16 @@ class PreferencesRepository(private val context: Context) {
             } ?: CompanionApp.OBSIDIAN,
             obsidianVaultTreeUri = prefs[Keys.OBSIDIAN_VAULT_URI],
             syncthingFolderTreeUri = prefs[Keys.SYNCTHING_FOLDER_URI],
+            localExportFolderTreeUri = prefs[Keys.LOCAL_EXPORT_FOLDER_URI],
             includeTemplateInExport = prefs[Keys.INCLUDE_TEMPLATE_EXPORT] ?: true,
-            pressureSensitivity = prefs[Keys.PRESSURE_SENSITIVITY] ?: true,
+            pressureSensitivity = globalPressureDefault,
             inkEngineMode = InkEngineMode.entries.firstOrNull {
                 it.name == prefs[Keys.INK_ENGINE_MODE]
             } ?: InkEngineMode.AUTO,
             frontBufferEnabled = prefs[Keys.FRONT_BUFFER_ENABLED] ?: true,
             motionPredictionEnabled = prefs[Keys.MOTION_PREDICTION_ENABLED] ?: true,
             showPerformanceHud = prefs[Keys.SHOW_PERFORMANCE_HUD] ?: false,
+            showRawStrokeDiagnostic = prefs[Keys.SHOW_RAW_STROKE_DIAGNOSTIC] ?: false,
             defaultTemplate = PaperTemplate.entries.firstOrNull {
                 it.name == prefs[Keys.DEFAULT_TEMPLATE]
             } ?: PaperTemplate.LINED,
@@ -344,5 +364,31 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setLanguage(language: AppLanguage) {
         context.dataStore.edit { it[Keys.APP_LANGUAGE] = language.name }
+    }
+
+    suspend fun setLocalExportFolderTreeUri(uriString: String?) {
+        context.dataStore.edit { prefs ->
+            if (uriString == null) {
+                prefs.remove(Keys.LOCAL_EXPORT_FOLDER_URI)
+            } else {
+                prefs[Keys.LOCAL_EXPORT_FOLDER_URI] = uriString
+            }
+        }
+    }
+
+    suspend fun setShowRawStrokeDiagnostic(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SHOW_RAW_STROKE_DIAGNOSTIC] = enabled }
+    }
+
+    suspend fun setToolSmoothing(toolKey: String, percent: Int) {
+        context.dataStore.edit { it[Keys.smoothingKey(toolKey)] = percent.coerceIn(0, 100) }
+    }
+
+    suspend fun setToolStabilization(toolKey: String, percent: Int) {
+        context.dataStore.edit { it[Keys.stabilizationKey(toolKey)] = percent.coerceIn(0, 100) }
+    }
+
+    suspend fun setToolPressure(toolKey: String, enabled: Boolean) {
+        context.dataStore.edit { it[Keys.pressureKey(toolKey)] = enabled }
     }
 }

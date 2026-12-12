@@ -4,6 +4,8 @@ import com.example.engine.AdaptiveStrokeSmoother
 import com.example.engine.BigmeEpdBridge
 import com.example.engine.DeviceCapabilities
 import com.example.engine.InkPerformanceMonitor
+import com.example.model.PenConfig
+import com.example.model.PenStyle
 import com.example.ui.canvas.InkStrokeRenderer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -115,5 +117,57 @@ class Phase2BigmeEngineTest {
         val light = InkStrokeRenderer.inkWeightFactor(0.2f, usePressure = true)
         val heavy = InkStrokeRenderer.inkWeightFactor(0.95f, usePressure = true)
         assertTrue("Heavy pressure ($heavy) should produce wider live stroke than light ($light)", heavy > light)
+    }
+
+    @Test
+    fun zeroStabilization_preservesExactRawCoordinatesAndZigzagCorners() {
+        val smoother = AdaptiveStrokeSmoother()
+        val rawZigzag = listOf(
+            0f to 0f,
+            18f to 0f,
+            18f to 22f,
+            36f to 2f,
+            38f to 24f,
+            38.2f to 24.1f // final short tip must be preserved when forceInclude=true
+        )
+        val first = smoother.reset(rawZigzag[0].first, rawZigzag[0].second, 0.7f, 0L, isStylus = true)
+        assertEquals(0f, first.x, 0.0001f)
+        assertEquals(0f, first.y, 0.0001f)
+
+        for (i in 1 until rawZigzag.size) {
+            val isLast = i == rawZigzag.lastIndex
+            val sample = smoother.processSample(
+                rawWorldX = rawZigzag[i].first,
+                rawWorldY = rawZigzag[i].second,
+                rawPressure = 0.7f,
+                timestampMs = i * 5L,
+                isStylus = true,
+                density = 2f,
+                zoomScale = 1f,
+                stabilizationPercent = 0,
+                forceInclude = isLast
+            )
+            assertNotNull("Sample $i should not be dropped", sample)
+            assertEquals("X must stay exact at 0% stabilization", rawZigzag[i].first, sample!!.point.x, 0.0001f)
+            assertEquals("Y must stay exact at 0% stabilization", rawZigzag[i].second, sample.point.y, 0.0001f)
+        }
+    }
+
+    @Test
+    fun stabilizationSlider_scalesMonotonicallyAndDefaultPenIsLow() {
+        val defaults = PenConfig().activePenTuning()
+        assertEquals(0, defaults.stabilizationPercent)
+        assertTrue("Default pen smoothing should be low (<= 15%), got ${defaults.smoothingPercent}", defaults.smoothingPercent <= 15)
+
+        val rawSmoother = AdaptiveStrokeSmoother()
+        rawSmoother.reset(0f, 0f, 0.7f, 0L, isStylus = true)
+        val rawStep = rawSmoother.processSample(20f, 0f, 0.7f, 5L, true, 2f, 1f, stabilizationPercent = 0)!!
+
+        val heavySmoother = AdaptiveStrokeSmoother()
+        heavySmoother.reset(0f, 0f, 0.7f, 0L, isStylus = true)
+        val heavyStep = heavySmoother.processSample(20f, 0f, 0.7f, 5L, true, 2f, 1f, stabilizationPercent = 100)!!
+
+        assertEquals(20f, rawStep.point.x, 0.001f)
+        assertTrue("100% stabilization should lag behind raw coordinate (< 15f), got ${heavyStep.point.x}", heavyStep.point.x < 15f)
     }
 }
