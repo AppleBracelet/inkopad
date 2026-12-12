@@ -10,26 +10,33 @@ Unlike flat screenshot or canvas apps, every drawing created in Inkopad remains 
 ## Key Features
 
 - **Low-Latency E-Ink & OLED Handwriting Engine**
-  - Direct Surface E-Ink backend (`SurfaceHolder.lockCanvas(dirtyRect)`) tuned for Bigme B7 Pro Color.
-  - Android Jetpack Front-Buffered low-latency rendering + Motion Prediction for OLED/LCD screens.
+  - Clean, flicker-free `IncrementalCanvasBackend` default tuned for **Bigme B7 Pro Color** with targeted dirty-rect active-layer clearing, speed-adaptive 1-Euro stabilization, arc-length EMA smoothing, end-pressure hold, capacitive spike filtering, and liftoff-hook rejection (defaults to 0% raw coordinates for natural, undistorted handwriting).
+  - Android Jetpack Front-Buffered low-latency rendering + Motion Prediction for OLED/LCD screens, plus selectable `Direct Surface` and experimental `Bigme Native` backends in Settings.
   - Incremental off-screen dry layer cache (`DryLayerCache`) so active strokes never redraw the full canvas.
-- **Drawing & Sketchbook Tools**
-  - **Pen / Pencil / Calligraphy** with 3 customizable width profiles, stylus pressure support, and tap-friendly 2D spectrum color picker (designed for E-Ink color displays).
+  - **Smart Palm Rejection & Edge-Back Guard**: Write naturally with a resting palm on screen, pan smoothly with 1 finger or pinch-zoom with 2 fingers, keep tool menus safe from accidental palm touches, and prevent accidental edge-back gestures while writing.
+- **Drawing & 11-Brush Artistic Studio**
+  - **Pen / Pencil / Calligraphy** with 3 customizable width profiles, independent per-tool **Smoothing (0–100%)**, **Stabilization (0–100%)**, and **Pressure** controls, an inline **Test Pad** inside tool menus, and a compact 2D spectrum color picker designed for color E-Ink displays.
   - **Highlighter** with Round & Rectangular tips and full spectrum palette.
-  - **Artistic Brushes**: Charcoal, Watercolor, Ink Brush, and Soft Pastel.
-  - **Eraser**: Whole-stroke, Partial segment trimming, and exact Lasso Area eraser.
+  - **11-Brush Modular Artistic Engine**: Ballpoint Pen, Fountain Pen, Calligraphy Pen, Ink Brush, Graphite Pencil, Colored Pencil, Charcoal, Crayon, Highlighter, Watercolor, and Soft Pastel — featuring world-anchored deterministic paper grain textures, pressure/velocity/tilt dynamics, customizable presets (duplicate, delete custom, restore defaults), and versioned brush snapshots so drawings reopen with identical opacity and texture.
+  - **Eraser & Clear Canvas**: Whole-stroke, Partial segment trimming, and exact Lasso Area eraser, plus quick Clear Canvas action.
   - **Vector Selector**: Freeform Lasso & Rectangle selection to move, scale, rotate, recolor, resize, copy, duplicate, or delete original strokes.
 - **Canvas Layers, Pages & Images**
   - Per-page **Layers** with reorder (up/down), show/hide, lock/unlock, add, and delete — fully preserved in `.inkopad.svg` and Undo/Redo.
   - Multi-page documents, expandable canvas, customizable backgrounds (Blank, Lined, Grid, Dotted), and imported gallery images.
 - **Permanent Open Format & Local-First Sync**
-  - Open `.inkopad.svg` vector source format (viewable SVG + lossless embedded `<metadata>`) and editable PNG (`zTXt` chunk).
-  - Non-blocking crash-recovery drafts, recoverable Trash, local Version History snapshots, and safe **Syncthing** conflict detection & resolution.
+  - Open `.inkopad.svg` vector source format (viewable SVG + lossless embedded `<metadata>` with full brush definitions and stylus tilt/pressure data) and editable PNG (`zTXt` chunk).
+  - Non-blocking crash-recovery drafts, recoverable Trash, local Version History snapshots, standalone **Local Folder Save** (SAF), and safe **Syncthing** conflict detection & resolution.
 - **Note App Integration**
   - **Obsidian**: 1-tap SAF Vault linking with in-place updates (no duplicates), `inkopad://edit` deep links, and quick new-note creation.
   - **Joplin & UpNote**: Share/clipboard export + `inkopad://edit` deep-link copy.
 - **E-Ink-First & Bilingual UI**
-  - Light, Dark, E-Ink High Contrast, and Monochrome modes; Compact/Normal/Large top toolbar; instant **Español / English** switcher.
+  - Zero-ripple, zero-overscroll, instant 1-frame E-Ink tool menus and compact popovers.
+  - Light, Dark, E-Ink High Contrast, and Monochrome modes; Compact/Normal/Large top toolbar; full **English / Español** switcher.
+
+## Roadmap
+
+- [ ] **Double-tap 2-finger gesture to Undo**
+- [ ] **Double-tap 3-finger gesture to Redo**
 
 ## Building from Source
 

@@ -362,7 +362,7 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun setBrushWidth(widthDp: Float) {
-        context.dataStore.edit { it[Keys.BRUSH_WIDTH] = widthDp.coerceIn(3f, 44f) }
+        context.dataStore.edit { it[Keys.BRUSH_WIDTH] = widthDp.coerceIn(1.5f, 52f) }
     }
 
     suspend fun setBrushColor(argb: Long) {
@@ -370,7 +370,49 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun setBrushOpacity(opacity: Float) {
-        context.dataStore.edit { it[Keys.BRUSH_OPACITY] = opacity.coerceIn(0.15f, 1.0f) }
+        context.dataStore.edit { it[Keys.BRUSH_OPACITY] = opacity.coerceIn(0.10f, 1.0f) }
+    }
+
+    suspend fun selectBrushPresetAtomic(
+        presetId: String,
+        legacyStyle: ArtisticBrushStyle,
+        widthDp: Float,
+        colorArgb: Long,
+        opacity: Float
+    ) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.ACTIVE_BRUSH_PRESET_ID] = presetId
+            prefs[Keys.BRUSH_STYLE] = legacyStyle.name
+            prefs[Keys.BRUSH_WIDTH] = widthDp.coerceIn(1.5f, 52f)
+            prefs[Keys.BRUSH_COLOR] = colorArgb
+            prefs[Keys.BRUSH_OPACITY] = opacity.coerceIn(0.10f, 1.0f)
+        }
+    }
+
+    suspend fun saveActiveBrushStateAtomic(
+        presets: List<BrushDefinition>,
+        widthDp: Float,
+        colorArgb: Long,
+        opacity: Float
+    ) {
+        val serialized = BrushDefinition.serializeList(presets)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.BRUSH_PRESETS_JSON] = serialized
+            prefs[Keys.BRUSH_WIDTH] = widthDp.coerceIn(1.5f, 52f)
+            prefs[Keys.BRUSH_COLOR] = colorArgb
+            prefs[Keys.BRUSH_OPACITY] = opacity.coerceIn(0.10f, 1.0f)
+        }
+    }
+
+    suspend fun saveBrushPresetsAndActiveIdAtomic(
+        presets: List<BrushDefinition>,
+        activePresetId: String
+    ) {
+        val serialized = BrushDefinition.serializeList(presets)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.BRUSH_PRESETS_JSON] = serialized
+            prefs[Keys.ACTIVE_BRUSH_PRESET_ID] = activePresetId
+        }
     }
 
     suspend fun setMonochromeMode(enabled: Boolean) {
@@ -409,6 +451,15 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setToolPressure(toolKey: String, enabled: Boolean) {
         context.dataStore.edit { it[Keys.pressureKey(toolKey)] = enabled }
+    }
+
+    suspend fun setToolPressureAtomic(toolKey: String, enabled: Boolean, syncGlobal: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.pressureKey(toolKey)] = enabled
+            if (syncGlobal) {
+                prefs[Keys.PRESSURE_SENSITIVITY] = enabled
+            }
+        }
     }
 
     suspend fun setActiveBrushPresetId(presetId: String) {

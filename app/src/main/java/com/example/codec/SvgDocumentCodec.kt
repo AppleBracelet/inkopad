@@ -1,6 +1,10 @@
 package com.example.codec
 
 import com.example.model.ArtisticBrushStyle
+import com.example.model.BrushDefinition
+import com.example.model.BrushKind
+import com.example.model.BrushTextureType
+import com.example.model.BuiltInBrushes
 import com.example.model.CanvasLayer
 import com.example.model.DocumentPage
 import com.example.model.HighlighterTip
@@ -286,15 +290,58 @@ object SvgDocumentCodec {
         if (stroke.brushStyle != null) {
             sb.append("\"brushStyle\":\"").append(stroke.brushStyle.name).append("\",")
         }
+        if (stroke.brushSnapshot != null) {
+            sb.append("\"brushSnapshot\":")
+            appendBrushJson(sb, stroke.brushSnapshot)
+            sb.append(',')
+            sb.append("\"brushEngineVersion\":").append(stroke.brushEngineVersion).append(',')
+        }
+        sb.append("\"smoothingPercent\":").append(stroke.smoothingPercent).append(',')
         if (!stroke.layerId.isNullOrBlank()) {
             sb.append("\"layerId\":\"").append(SimpleJson.escape(stroke.layerId)).append("\",")
         }
         sb.append("\"points\":[")
         stroke.points.forEachIndexed { idx, pt ->
             if (idx > 0) sb.append(',')
-            sb.append('[').append(round2(pt.x)).append(',').append(round2(pt.y)).append(',').append(round3(pt.pressure)).append(']')
+            sb.append('[').append(round2(pt.x)).append(',').append(round2(pt.y)).append(',').append(round3(pt.pressure))
+            if (pt.tilt != 0f || pt.orientation != 0f || pt.timestampMs != 0L) {
+                sb.append(',').append(round3(pt.tilt))
+                    .append(',').append(round3(pt.orientation))
+                    .append(',').append(pt.timestampMs)
+            }
+            sb.append(']')
         }
         sb.append("]}")
+    }
+
+    private fun appendBrushJson(sb: StringBuilder, b: BrushDefinition) {
+        sb.append('{')
+        sb.append("\"id\":\"").append(SimpleJson.escape(b.id)).append("\",")
+        sb.append("\"v\":").append(b.engineVersion).append(',')
+        sb.append("\"kind\":\"").append(b.kind.name).append("\",")
+        sb.append("\"name\":\"").append(SimpleJson.escape(b.name)).append("\",")
+        sb.append("\"builtIn\":").append(b.isBuiltIn).append(',')
+        sb.append("\"size\":").append(round2(b.baseSizeDp)).append(',')
+        sb.append("\"color\":").append(b.colorArgb).append(',')
+        sb.append("\"opacity\":").append(round3(b.opacity)).append(',')
+        sb.append("\"flow\":").append(round3(b.flow)).append(',')
+        sb.append("\"hardness\":").append(round3(b.hardness)).append(',')
+        sb.append("\"spacing\":").append(round3(b.spacingRatio)).append(',')
+        sb.append("\"nibAngle\":").append(round2(b.nibAngleDeg)).append(',')
+        sb.append("\"nibAspect\":").append(round3(b.nibAspectRatio)).append(',')
+        sb.append("\"texture\":\"").append(b.texture.name).append("\",")
+        sb.append("\"texStrength\":").append(round3(b.textureStrength)).append(',')
+        sb.append("\"scatter\":").append(round3(b.scatter)).append(',')
+        sb.append("\"pressOn\":").append(b.pressureSensitivity).append(',')
+        sb.append("\"pressSize\":").append(round3(b.pressureSizeStrength)).append(',')
+        sb.append("\"pressOp\":").append(round3(b.pressureOpacityStrength)).append(',')
+        sb.append("\"velSens\":").append(round3(b.velocitySensitivity)).append(',')
+        sb.append("\"tiltSens\":").append(round3(b.tiltSensitivity)).append(',')
+        sb.append("\"smooth\":").append(b.smoothingPercent).append(',')
+        sb.append("\"stab\":").append(b.stabilizationPercent).append(',')
+        sb.append("\"taperS\":").append(round2(b.taperStartDp)).append(',')
+        sb.append("\"taperE\":").append(round2(b.taperEndDp))
+        sb.append('}')
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -365,7 +412,10 @@ object SvgDocumentCodec {
             val x = (p[0] as? Number)?.toFloat() ?: continue
             val y = (p[1] as? Number)?.toFloat() ?: continue
             val pressure = if (p.size >= 3) (p[2] as? Number)?.toFloat() ?: 0.65f else 0.65f
-            points.add(StrokePoint(x = x, y = y, pressure = pressure))
+            val tilt = if (p.size >= 4) (p[3] as? Number)?.toFloat() ?: 0f else 0f
+            val orientation = if (p.size >= 5) (p[4] as? Number)?.toFloat() ?: 0f else 0f
+            val timestampMs = if (p.size >= 6) (p[5] as? Number)?.toLong() ?: 0L else 0L
+            points.add(StrokePoint(x = x, y = y, pressure = pressure, tilt = tilt, orientation = orientation, timestampMs = timestampMs))
         }
         if (points.isEmpty()) return null
         val id = (map["id"] as? String)?.takeIf { it.isNotBlank() } ?: java.util.UUID.randomUUID().toString()
@@ -381,6 +431,9 @@ object SvgDocumentCodec {
         val tip = HighlighterTip.entries.firstOrNull { it.name == tipName } ?: HighlighterTip.ROUND
         val brushName = map["brushStyle"] as? String
         val brushStyle = brushName?.let { bn -> ArtisticBrushStyle.entries.firstOrNull { it.name == bn } }
+        val brushSnapshot = (map["brushSnapshot"] as? Map<String, Any?>)?.let { parseBrushMap(it) }
+        val brushEngineVersion = (map["brushEngineVersion"] as? Number)?.toInt() ?: BrushDefinition.CURRENT_ENGINE_VERSION
+        val smoothingPercent = ((map["smoothingPercent"] as? Number)?.toInt() ?: 0).coerceIn(0, 100)
 
         return InkStroke(
             id = id,
@@ -394,7 +447,45 @@ object SvgDocumentCodec {
             isHighlighter = isHighlighter,
             highlighterTip = tip,
             brushStyle = brushStyle,
-            layerId = (map["layerId"] as? String)?.takeIf { it.isNotBlank() }
+            layerId = (map["layerId"] as? String)?.takeIf { it.isNotBlank() },
+            smoothingPercent = smoothingPercent,
+            brushSnapshot = brushSnapshot,
+            brushEngineVersion = brushEngineVersion
+        )
+    }
+
+    private fun parseBrushMap(map: Map<String, Any?>): BrushDefinition? {
+        val kindName = map["kind"] as? String ?: return null
+        val kind = BrushKind.entries.firstOrNull { it.name == kindName } ?: return null
+        val fb = BuiltInBrushes.forKind(kind)
+        val texName = map["texture"] as? String ?: fb.texture.name
+        val texture = BrushTextureType.entries.firstOrNull { it.name == texName } ?: fb.texture
+        return BrushDefinition(
+            id = (map["id"] as? String)?.takeIf { it.isNotBlank() } ?: fb.id,
+            engineVersion = ((map["v"] as? Number)?.toInt() ?: BrushDefinition.CURRENT_ENGINE_VERSION).coerceAtLeast(1),
+            kind = kind,
+            name = (map["name"] as? String)?.takeIf { it.isNotBlank() } ?: fb.name,
+            isBuiltIn = map["builtIn"] as? Boolean ?: false,
+            baseSizeDp = ((map["size"] as? Number)?.toFloat() ?: fb.baseSizeDp).coerceIn(1f, 64f),
+            colorArgb = (map["color"] as? Number)?.toLong() ?: fb.colorArgb,
+            opacity = ((map["opacity"] as? Number)?.toFloat() ?: fb.opacity).coerceIn(0.05f, 1f),
+            flow = ((map["flow"] as? Number)?.toFloat() ?: fb.flow).coerceIn(0.1f, 1f),
+            hardness = ((map["hardness"] as? Number)?.toFloat() ?: fb.hardness).coerceIn(0.05f, 1f),
+            spacingRatio = ((map["spacing"] as? Number)?.toFloat() ?: fb.spacingRatio).coerceIn(0.05f, 0.8f),
+            nibAngleDeg = ((map["nibAngle"] as? Number)?.toFloat() ?: fb.nibAngleDeg).coerceIn(0f, 180f),
+            nibAspectRatio = ((map["nibAspect"] as? Number)?.toFloat() ?: fb.nibAspectRatio).coerceIn(0.15f, 1f),
+            texture = texture,
+            textureStrength = ((map["texStrength"] as? Number)?.toFloat() ?: fb.textureStrength).coerceIn(0f, 1f),
+            scatter = ((map["scatter"] as? Number)?.toFloat() ?: fb.scatter).coerceIn(0f, 1f),
+            pressureSensitivity = map["pressOn"] as? Boolean ?: fb.pressureSensitivity,
+            pressureSizeStrength = ((map["pressSize"] as? Number)?.toFloat() ?: fb.pressureSizeStrength).coerceIn(0f, 1f),
+            pressureOpacityStrength = ((map["pressOp"] as? Number)?.toFloat() ?: fb.pressureOpacityStrength).coerceIn(0f, 1f),
+            velocitySensitivity = ((map["velSens"] as? Number)?.toFloat() ?: fb.velocitySensitivity).coerceIn(0f, 1f),
+            tiltSensitivity = ((map["tiltSens"] as? Number)?.toFloat() ?: fb.tiltSensitivity).coerceIn(0f, 1f),
+            smoothingPercent = ((map["smooth"] as? Number)?.toInt() ?: fb.smoothingPercent).coerceIn(0, 100),
+            stabilizationPercent = ((map["stab"] as? Number)?.toInt() ?: fb.stabilizationPercent).coerceIn(0, 100),
+            taperStartDp = ((map["taperS"] as? Number)?.toFloat() ?: fb.taperStartDp).coerceIn(0f, 40f),
+            taperEndDp = ((map["taperE"] as? Number)?.toFloat() ?: fb.taperEndDp).coerceIn(0f, 40f)
         )
     }
 

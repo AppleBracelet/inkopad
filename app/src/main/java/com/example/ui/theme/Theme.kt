@@ -1,14 +1,40 @@
 package com.example.ui.theme
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.LocalOverscrollConfiguration
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.DrawModifierNode
 import com.example.model.AppLanguage
 import com.example.model.AppThemeMode
+
+/**
+ * Zero-animation Indication used in E-Ink mode so tapping tool buttons, colors, and sizes
+ * produces crisp 1-frame state updates with ZERO 300ms animated ripple flashes/flicker.
+ */
+private object NoOpIndication : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode = object : Modifier.Node(), DrawModifierNode {
+        override fun ContentDrawScope.draw() {
+            drawContent()
+        }
+    }
+
+    override fun equals(other: Any?): Boolean = other === this
+    override fun hashCode(): Int = 0
+}
 
 data class EInkStyleConfig(
     val eInkOptimized: Boolean = true,
@@ -107,6 +133,7 @@ private val MonochromeEInkColorScheme = lightColorScheme(
     onError = Color(0xFFFFFFFF)
 )
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun InkNoteTheme(
     eInkOptimized: Boolean = true,
@@ -134,8 +161,18 @@ fun InkNoteTheme(
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = InkNoteTypography,
-            content = content
-        )
+            typography = InkNoteTypography
+        ) {
+            if (eInkOptimized) {
+                CompositionLocalProvider(
+                    LocalIndication provides NoOpIndication,
+                    LocalRippleConfiguration provides null,
+                    LocalOverscrollConfiguration provides null,
+                    content = content
+                )
+            } else {
+                content()
+            }
+        }
     }
 }

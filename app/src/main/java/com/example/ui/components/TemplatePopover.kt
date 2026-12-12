@@ -65,6 +65,7 @@ fun TemplatePopover(
         modifier = modifier
             .widthIn(max = 390.dp)
             .fillMaxWidth()
+            .absorbPopoverBackgroundTouches()
             .testTag("template_popover"),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,

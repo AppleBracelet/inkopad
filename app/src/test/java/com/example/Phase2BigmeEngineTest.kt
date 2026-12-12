@@ -216,4 +216,90 @@ class Phase2BigmeEngineTest {
         assertEquals(raw.last().x, smoothed.last().x, 0.0001f)
         assertEquals(raw.last().y, smoothed.last().y, 0.0001f)
     }
+
+    @Test
+    fun svgDocumentCodec_preservesArtisticBrushSnapshotsOpacityAndStylusMetadata() {
+        val watercolor = com.example.model.BuiltInBrushes.forKind(BrushKind.WATERCOLOR).copy(
+            colorArgb = 0xFF1E5AA8L,
+            baseSizeDp = 18.5f,
+            opacity = 0.62f,
+            flow = 0.48f,
+            hardness = 0.25f,
+            textureStrength = 0.82f,
+            scatter = 0.17f
+        )
+        val charcoal = com.example.model.BuiltInBrushes.forKind(BrushKind.CHARCOAL).copy(
+            colorArgb = 0xFF222222L,
+            baseSizeDp = 12f,
+            opacity = 0.78f,
+            flow = 0.65f,
+            tiltSensitivity = 0.90f
+        )
+        val strokes = listOf(
+            com.example.model.InkStroke(
+                id = "wc-1",
+                points = listOf(
+                    com.example.model.StrokePoint(10f, 20f, 0.45f, tilt = 0.32f, orientation = 1.15f, timestampMs = 100L),
+                    com.example.model.StrokePoint(45f, 38f, 0.85f, tilt = 0.41f, orientation = 1.20f, timestampMs = 116L)
+                ),
+                colorArgb = watercolor.colorArgb,
+                widthDp = watercolor.baseSizeDp,
+                usePressure = true,
+                opacity = watercolor.opacity,
+                brushStyle = com.example.model.ArtisticBrushStyle.WATERCOLOR,
+                brushSnapshot = watercolor,
+                brushEngineVersion = watercolor.engineVersion,
+                smoothingPercent = 18
+            ),
+            com.example.model.InkStroke(
+                id = "ch-1",
+                points = listOf(
+                    com.example.model.StrokePoint(5f, 5f, 0.6f, tilt = 0.75f, orientation = 0.5f, timestampMs = 200L),
+                    com.example.model.StrokePoint(50f, 60f, 0.7f, tilt = 0.80f, orientation = 0.55f, timestampMs = 212L)
+                ),
+                colorArgb = charcoal.colorArgb,
+                widthDp = charcoal.baseSizeDp,
+                usePressure = true,
+                opacity = charcoal.opacity,
+                brushStyle = com.example.model.ArtisticBrushStyle.CHARCOAL,
+                brushSnapshot = charcoal,
+                brushEngineVersion = charcoal.engineVersion,
+                smoothingPercent = 0
+            )
+        )
+        val doc = com.example.codec.InkopadDocument(
+            documentId = "test-artistic-doc",
+            title = "Watercolor Test",
+            pages = listOf(com.example.model.DocumentPage(strokes = strokes))
+        )
+
+        val svg = com.example.codec.SvgDocumentCodec.encodeToSvg(doc)
+        val decoded = com.example.codec.SvgDocumentCodec.decodeFromSvg(svg)
+        assertNotNull("Decoded SVG document must not be null", decoded)
+        val restored = decoded!!.pages.first().strokes
+        assertEquals(2, restored.size)
+
+        val wc = restored[0]
+        assertEquals("wc-1", wc.id)
+        assertEquals(0.62f, wc.opacity, 0.002f)
+        assertEquals(18, wc.smoothingPercent)
+        val wcSnap = wc.brushSnapshot
+        assertNotNull("brushSnapshot must survive SVG save/reload", wcSnap)
+        assertEquals(BrushKind.WATERCOLOR, wcSnap!!.kind)
+        assertEquals(0.48f, wcSnap.flow, 0.002f)
+        assertEquals(0.82f, wcSnap.textureStrength, 0.002f)
+        assertEquals(0.17f, wcSnap.scatter, 0.002f)
+        assertEquals(0.32f, wc.points[0].tilt, 0.002f)
+        assertEquals(1.15f, wc.points[0].orientation, 0.002f)
+        assertEquals(100L, wc.points[0].timestampMs)
+
+        val ch = restored[1]
+        val chSnap = ch.brushSnapshot
+        assertNotNull(chSnap)
+        assertEquals(BrushKind.CHARCOAL, chSnap!!.kind)
+        assertEquals(0.78f, ch.opacity, 0.002f)
+        assertEquals(0.65f, chSnap.flow, 0.002f)
+        assertEquals(0.90f, chSnap.tiltSensitivity, 0.002f)
+        assertEquals(0.75f, ch.points[0].tilt, 0.002f)
+    }
 }

@@ -195,6 +195,28 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
     private val _preferences = MutableStateFlow(AppPreferencesState())
     val preferences: StateFlow<AppPreferencesState> = _preferences.asStateFlow()
 
+    // Serializes DataStore writes and prevents stale/intermediate DataStore emissions from
+    // overwriting in-memory `_preferences` mid-click (which previously caused multi-frame E-Ink menu flicker).
+    private val prefWriteMutex = kotlinx.coroutines.sync.Mutex()
+    private val inFlightPrefWrites = java.util.concurrent.atomic.AtomicInteger(0)
+    private var initialPreferencesLoaded = false
+
+    private fun persistPreference(block: suspend () -> Unit) {
+        inFlightPrefWrites.incrementAndGet()
+        viewModelScope.launch {
+            try {
+                prefWriteMutex.lock()
+                try {
+                    block()
+                } finally {
+                    prefWriteMutex.unlock()
+                }
+            } finally {
+                inFlightPrefWrites.decrementAndGet()
+            }
+        }
+    }
+
     private val _trashedDrawings = MutableStateFlow<List<TrashedDrawing>>(emptyList())
     val trashedDrawings: StateFlow<List<TrashedDrawing>> = _trashedDrawings.asStateFlow()
 
@@ -236,7 +258,12 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
     init {
         viewModelScope.launch {
             preferencesRepository.preferencesFlow.collect { prefs ->
-                _preferences.value = prefs
+                if (!initialPreferencesLoaded || inFlightPrefWrites.get() == 0) {
+                    initialPreferencesLoaded = true
+                    if (_preferences.value != prefs) {
+                        _preferences.value = prefs
+                    }
+                }
                 performanceMonitor.setEnabled(prefs.showPerformanceHud)
                 if (!appliedInitialTemplate) {
                     appliedInitialTemplate = true
@@ -525,7 +552,58 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
             }
 
             val loadedPages = if (sourceDoc != null && sourceDoc.pages.isNotEmpty()) {
-                sourceDoc.pages
+                // Backward recovery: drawings saved by v1.5–v1.7 omitted `brushSnapshot` in .inkopad.svg
+                // while still embedding it inside the companion PNG zTXt chunk. Restore it automatically
+                // so previously saved artistic drawings immediately regain their exact opacity & texture.
+                val needsBrushRecovery = sourceDoc.pages.any { page ->
+                    page.strokes.any { it.brushStyle != null && it.brushSnapshot == null }
+                }
+                if (needsBrushRecovery) {
+                    val pngFile = File(entity.filePath)
+                    val pngPayload = if (pngFile.exists()) {
+                        runCatching {
+                            val bytes = withContext(Dispatchers.IO) { pngFile.readBytes() }
+                            PngVectorCodec.extractPayload(bytes)
+                        }.getOrNull()
+                    } else null
+                    val pngStrokesById = buildMap {
+                        pngPayload?.pages?.forEach { p ->
+                            p.strokes.forEach { s ->
+                                if (s.brushSnapshot != null) put(s.id, s)
+                            }
+                        }
+                        pngPayload?.strokes?.forEach { s ->
+                            if (s.brushSnapshot != null) put(s.id, s)
+                        }
+                    }
+                    if (pngStrokesById.isNotEmpty()) {
+                        sourceDoc.pages.map { page ->
+                            page.copy(
+                                strokes = page.strokes.map { stroke ->
+                                    if (stroke.brushSnapshot == null) {
+                                        val recovered = pngStrokesById[stroke.id]
+                                        if (recovered != null) {
+                                            stroke.copy(
+                                                brushSnapshot = recovered.brushSnapshot,
+                                                brushEngineVersion = recovered.brushEngineVersion,
+                                                smoothingPercent = recovered.smoothingPercent,
+                                                points = if (recovered.points.size == stroke.points.size) {
+                                                    recovered.points
+                                                } else {
+                                                    stroke.points
+                                                }
+                                            )
+                                        } else stroke
+                                    } else stroke
+                                }
+                            )
+                        }
+                    } else {
+                        sourceDoc.pages
+                    }
+                } else {
+                    sourceDoc.pages
+                }
             } else {
                 // 2. Seamless backward-compatible fallback to PNG zTXt chunk
                 val file = File(entity.filePath)
@@ -1575,19 +1653,19 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
 
     fun setPenStyle(style: PenStyle) {
         _preferences.update { it.copy(penConfig = it.penConfig.copy(penStyle = style)) }
-        viewModelScope.launch { preferencesRepository.setPenStyle(style) }
+        persistPreference { preferencesRepository.setPenStyle(style) }
     }
 
     fun setNibAngleDeg(angleDeg: Float) {
         val clamped = angleDeg.coerceIn(15f, 75f)
         _preferences.update { it.copy(penConfig = it.penConfig.copy(nibAngleDeg = clamped)) }
-        viewModelScope.launch { preferencesRepository.setNibAngleDeg(clamped) }
+        persistPreference { preferencesRepository.setNibAngleDeg(clamped) }
     }
 
     fun selectWidthSlot(index: Int) {
         val clamped = index.coerceIn(0, 2)
         _preferences.update { it.copy(penConfig = it.penConfig.copy(selectedWidthIndex = clamped)) }
-        viewModelScope.launch { preferencesRepository.selectWidthIndex(clamped) }
+        persistPreference { preferencesRepository.selectWidthIndex(clamped) }
     }
 
     fun updateWidthSlot(index: Int, widthDp: Float) {
@@ -1597,13 +1675,13 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
             if (index in updated.indices) updated[index] = clamped
             state.copy(penConfig = state.penConfig.copy(widthPresetsDp = updated))
         }
-        viewModelScope.launch { preferencesRepository.updateWidthPreset(index, clamped) }
+        persistPreference { preferencesRepository.updateWidthPreset(index, clamped) }
     }
 
     fun selectColorSlot(index: Int) {
         val clamped = index.coerceIn(0, 4)
         _preferences.update { it.copy(penConfig = it.penConfig.copy(selectedColorIndex = clamped)) }
-        viewModelScope.launch { preferencesRepository.selectColorIndex(clamped) }
+        persistPreference { preferencesRepository.selectColorIndex(clamped) }
     }
 
     fun updateColorSlot(index: Int, argb: Long) {
@@ -1612,36 +1690,36 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
             if (index in updated.indices) updated[index] = argb
             state.copy(penConfig = state.penConfig.copy(paletteColorsArgb = updated))
         }
-        viewModelScope.launch { preferencesRepository.updatePaletteColor(index, argb) }
+        persistPreference { preferencesRepository.updatePaletteColor(index, argb) }
     }
 
     fun resetPaletteDefaults() {
         _preferences.update {
             it.copy(penConfig = it.penConfig.copy(paletteColorsArgb = com.example.model.PenConfig.DEFAULT_PALETTE_ARGB))
         }
-        viewModelScope.launch { preferencesRepository.resetPaletteToDefaults() }
+        persistPreference { preferencesRepository.resetPaletteToDefaults() }
     }
 
     fun setHighlighterWidth(widthDp: Float) {
         val clamped = widthDp.coerceIn(6f, 40f)
         _preferences.update { it.copy(penConfig = it.penConfig.copy(highlighterWidthDp = clamped)) }
-        viewModelScope.launch { preferencesRepository.setHighlighterWidth(clamped) }
+        persistPreference { preferencesRepository.setHighlighterWidth(clamped) }
     }
 
     fun setHighlighterColor(argb: Long) {
         _preferences.update { it.copy(penConfig = it.penConfig.copy(highlighterColorArgb = argb)) }
-        viewModelScope.launch { preferencesRepository.setHighlighterColor(argb) }
+        persistPreference { preferencesRepository.setHighlighterColor(argb) }
     }
 
     fun setHighlighterOpacity(opacity: Float) {
         val clamped = opacity.coerceIn(0.15f, 0.70f)
         _preferences.update { it.copy(penConfig = it.penConfig.copy(highlighterOpacity = clamped)) }
-        viewModelScope.launch { preferencesRepository.setHighlighterOpacity(clamped) }
+        persistPreference { preferencesRepository.setHighlighterOpacity(clamped) }
     }
 
     fun setHighlighterTip(tip: HighlighterTip) {
         _preferences.update { it.copy(penConfig = it.penConfig.copy(highlighterTip = tip)) }
-        viewModelScope.launch { preferencesRepository.setHighlighterTip(tip) }
+        persistPreference { preferencesRepository.setHighlighterTip(tip) }
     }
 
     fun setBrushStyle(style: ArtisticBrushStyle) {
@@ -1664,12 +1742,14 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
                 )
             )
         }
-        viewModelScope.launch {
-            preferencesRepository.setActiveBrushPresetId(preset.id)
-            preferencesRepository.setBrushStyle(legacyStyle)
-            preferencesRepository.setBrushWidth(preset.baseSizeDp)
-            preferencesRepository.setBrushColor(preset.colorArgb)
-            preferencesRepository.setBrushOpacity(preset.opacity)
+        persistPreference {
+            preferencesRepository.selectBrushPresetAtomic(
+                presetId = preset.id,
+                legacyStyle = legacyStyle,
+                widthDp = preset.baseSizeDp,
+                colorArgb = preset.colorArgb,
+                opacity = preset.opacity
+            )
         }
     }
 
@@ -1688,11 +1768,13 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
                 )
             )
         }
-        viewModelScope.launch {
-            preferencesRepository.saveBrushPresets(updatedList)
-            preferencesRepository.setBrushWidth(updatedPreset.baseSizeDp)
-            preferencesRepository.setBrushColor(updatedPreset.colorArgb)
-            preferencesRepository.setBrushOpacity(updatedPreset.opacity)
+        persistPreference {
+            preferencesRepository.saveActiveBrushStateAtomic(
+                presets = updatedList,
+                widthDp = updatedPreset.baseSizeDp,
+                colorArgb = updatedPreset.colorArgb,
+                opacity = updatedPreset.opacity
+            )
         }
     }
 
@@ -1713,9 +1795,8 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
                 )
             )
         }
-        viewModelScope.launch {
-            preferencesRepository.saveBrushPresets(updatedList)
-            preferencesRepository.setActiveBrushPresetId(copy.id)
+        persistPreference {
+            preferencesRepository.saveBrushPresetsAndActiveIdAtomic(updatedList, copy.id)
         }
     }
 
@@ -1737,9 +1818,8 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
                 )
             )
         }
-        viewModelScope.launch {
-            preferencesRepository.saveBrushPresets(updatedList)
-            preferencesRepository.setActiveBrushPresetId(nextActive)
+        persistPreference {
+            preferencesRepository.saveBrushPresetsAndActiveIdAtomic(updatedList, nextActive)
         }
     }
 
@@ -1771,17 +1851,17 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
 
     fun setMonochromeMode(enabled: Boolean) {
         _preferences.update { it.copy(monochromeMode = enabled) }
-        viewModelScope.launch { preferencesRepository.setMonochromeMode(enabled) }
+        persistPreference { preferencesRepository.setMonochromeMode(enabled) }
     }
 
     fun setToolbarSize(size: ToolbarSize) {
         _preferences.update { it.copy(toolbarSize = size) }
-        viewModelScope.launch { preferencesRepository.setToolbarSize(size) }
+        persistPreference { preferencesRepository.setToolbarSize(size) }
     }
 
     fun setLanguage(language: AppLanguage) {
         _preferences.update { it.copy(language = language) }
-        viewModelScope.launch { preferencesRepository.setLanguage(language) }
+        persistPreference { preferencesRepository.setLanguage(language) }
     }
 
     fun exportEditableSvg(density: Float) {
@@ -1820,24 +1900,24 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
 
     fun setEraserMode(mode: EraserMode) {
         _preferences.update { it.copy(eraserMode = mode) }
-        viewModelScope.launch { preferencesRepository.setEraserMode(mode) }
+        persistPreference { preferencesRepository.setEraserMode(mode) }
     }
 
     fun setTouchInputMode(mode: TouchInputMode) {
         _preferences.update { it.copy(touchInputMode = mode) }
-        viewModelScope.launch { preferencesRepository.setTouchInputMode(mode) }
+        persistPreference { preferencesRepository.setTouchInputMode(mode) }
     }
 
     fun setThemeMode(mode: AppThemeMode) {
         _preferences.update {
             it.copy(themeMode = mode, highContrastTheme = mode == AppThemeMode.EINK_HIGH_CONTRAST)
         }
-        viewModelScope.launch { preferencesRepository.setThemeMode(mode) }
+        persistPreference { preferencesRepository.setThemeMode(mode) }
     }
 
     fun setEInkOptimized(enabled: Boolean) {
         _preferences.update { it.copy(eInkOptimized = enabled) }
-        viewModelScope.launch { preferencesRepository.setEInkOptimized(enabled) }
+        persistPreference { preferencesRepository.setEInkOptimized(enabled) }
     }
 
     fun setHighContrastTheme(enabled: Boolean) {
@@ -1846,17 +1926,17 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
 
     fun setPalmRejectionMode(mode: PalmRejectionMode) {
         _preferences.update { it.copy(palmRejectionMode = mode) }
-        viewModelScope.launch { preferencesRepository.setPalmRejectionMode(mode) }
+        persistPreference { preferencesRepository.setPalmRejectionMode(mode) }
     }
 
     fun setPreferredCompanion(app: CompanionApp) {
         _preferences.update { it.copy(preferredCompanion = app) }
-        viewModelScope.launch { preferencesRepository.setPreferredCompanion(app) }
+        persistPreference { preferencesRepository.setPreferredCompanion(app) }
     }
 
     fun setObsidianVaultUri(uri: Uri?) {
         _preferences.update { it.copy(obsidianVaultTreeUri = uri?.toString()) }
-        viewModelScope.launch { preferencesRepository.setObsidianVaultTreeUri(uri?.toString()) }
+        persistPreference { preferencesRepository.setObsidianVaultTreeUri(uri?.toString()) }
     }
 
     fun setSyncthingFolderUri(uri: Uri?) {
@@ -2146,7 +2226,7 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
 
     fun setIncludeTemplateInExport(include: Boolean) {
         _preferences.update { it.copy(includeTemplateInExport = include) }
-        viewModelScope.launch { preferencesRepository.setIncludeTemplateInExport(include) }
+        persistPreference { preferencesRepository.setIncludeTemplateInExport(include) }
     }
 
     fun setPressureSensitivity(enabled: Boolean) {
@@ -2159,9 +2239,8 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
                 penConfig = prefs.penConfig.copy(toolTunings = nextTunings)
             )
         }
-        viewModelScope.launch {
-            preferencesRepository.setPressureSensitivity(enabled)
-            preferencesRepository.setToolPressure(penKey, enabled)
+        persistPreference {
+            preferencesRepository.setToolPressureAtomic(penKey, enabled, syncGlobal = true)
         }
     }
 
@@ -2172,7 +2251,7 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
             val nextTunings = prefs.penConfig.toolTunings + (toolKey to current.copy(smoothingPercent = clamped))
             prefs.copy(penConfig = prefs.penConfig.copy(toolTunings = nextTunings))
         }
-        viewModelScope.launch { preferencesRepository.setToolSmoothing(toolKey, clamped) }
+        persistPreference { preferencesRepository.setToolSmoothing(toolKey, clamped) }
     }
 
     fun setToolStabilization(toolKey: String, percent: Int) {
@@ -2182,7 +2261,7 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
             val nextTunings = prefs.penConfig.toolTunings + (toolKey to current.copy(stabilizationPercent = clamped))
             prefs.copy(penConfig = prefs.penConfig.copy(toolTunings = nextTunings))
         }
-        viewModelScope.launch { preferencesRepository.setToolStabilization(toolKey, clamped) }
+        persistPreference { preferencesRepository.setToolStabilization(toolKey, clamped) }
     }
 
     fun setToolPressure(toolKey: String, enabled: Boolean) {
@@ -2194,17 +2273,18 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
                 penConfig = prefs.penConfig.copy(toolTunings = nextTunings)
             )
         }
-        viewModelScope.launch {
-            preferencesRepository.setToolPressure(toolKey, enabled)
-            if (toolKey.startsWith("PEN_")) {
-                preferencesRepository.setPressureSensitivity(enabled)
-            }
+        persistPreference {
+            preferencesRepository.setToolPressureAtomic(
+                toolKey = toolKey,
+                enabled = enabled,
+                syncGlobal = toolKey.startsWith("PEN_")
+            )
         }
     }
 
     fun setShowRawStrokeDiagnostic(enabled: Boolean) {
         _preferences.update { it.copy(showRawStrokeDiagnostic = enabled) }
-        viewModelScope.launch { preferencesRepository.setShowRawStrokeDiagnostic(enabled) }
+        persistPreference { preferencesRepository.setShowRawStrokeDiagnostic(enabled) }
     }
 
     fun setLocalExportFolderUri(uri: Uri?) {
@@ -2232,18 +2312,18 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
 
     fun setInkEngineMode(mode: InkEngineMode) {
         _preferences.update { it.copy(inkEngineMode = mode) }
-        viewModelScope.launch { preferencesRepository.setInkEngineMode(mode) }
+        persistPreference { preferencesRepository.setInkEngineMode(mode) }
     }
 
     fun setMotionPredictionEnabled(enabled: Boolean) {
         _preferences.update { it.copy(motionPredictionEnabled = enabled) }
-        viewModelScope.launch { preferencesRepository.setMotionPredictionEnabled(enabled) }
+        persistPreference { preferencesRepository.setMotionPredictionEnabled(enabled) }
     }
 
     fun setShowPerformanceHud(enabled: Boolean) {
         _preferences.update { it.copy(showPerformanceHud = enabled) }
         performanceMonitor.setEnabled(enabled)
-        viewModelScope.launch { preferencesRepository.setShowPerformanceHud(enabled) }
+        persistPreference { preferencesRepository.setShowPerformanceHud(enabled) }
     }
 
     // --- Sheet / Dialog visibility ---

@@ -64,6 +64,7 @@ fun LayersPopover(
         modifier = modifier
             .widthIn(max = 380.dp)
             .fillMaxWidth()
+            .absorbPopoverBackgroundTouches()
             .testTag("layers_popover"),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,

@@ -9,6 +9,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,7 +54,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -109,6 +113,7 @@ fun PenConfigPopover(
         modifier = modifier
             .widthIn(max = 308.dp)
             .fillMaxWidth()
+            .absorbPopoverBackgroundTouches()
             .testTag("pen_config_popover"),
         shape = RoundedCornerShape(11.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -407,6 +412,7 @@ fun HighlighterConfigPopover(
         modifier = modifier
             .widthIn(max = 296.dp)
             .fillMaxWidth()
+            .absorbPopoverBackgroundTouches()
             .testTag("highlighter_config_popover"),
         shape = RoundedCornerShape(11.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -588,6 +594,7 @@ fun BrushConfigPopover(
         modifier = modifier
             .widthIn(max = 336.dp)
             .fillMaxWidth()
+            .absorbPopoverBackgroundTouches()
             .testTag("brush_config_popover"),
         shape = RoundedCornerShape(11.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -949,7 +956,7 @@ fun BrushConfigPopover(
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        Switch(
+                        EInkReadyToggle(
                             checked = activePreset.pressureSensitivity,
                             onCheckedChange = { on -> onUpdateActiveBrush { it.copy(pressureSensitivity = on) } },
                             modifier = Modifier.testTag("brush_pressure_switch")
@@ -1041,6 +1048,7 @@ fun EraserConfigPopover(
         modifier = modifier
             .widthIn(max = 264.dp)
             .fillMaxWidth()
+            .absorbPopoverBackgroundTouches()
             .testTag("eraser_config_popover"),
         shape = RoundedCornerShape(11.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -1084,6 +1092,62 @@ fun EraserConfigPopover(
                 }
             }
         }
+    }
+}
+
+/**
+ * Prevents stray taps on 4dp gaps/borders inside floating tool popovers from falling through
+ * to the underlying [com.example.ui.canvas.InkSurfaceView] and accidentally closing the menu.
+ * Runs in [PointerEventPass.Main] (child -> parent) so child buttons and verticalScroll still get first crack.
+ */
+internal fun Modifier.absorbPopoverBackgroundTouches(): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Main)
+            event.changes.forEach { it.consume() }
+        }
+    }
+}
+
+/**
+ * Zero-animation toggle switch for E-Ink displays (renders crisp 1-frame state transition
+ * with no 150ms spring/color animation); uses standard Material3 [Switch] on conventional displays.
+ */
+@Composable
+private fun EInkReadyToggle(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val eInkStyle = LocalEInkStyle.current
+    if (!eInkStyle.eInkOptimized) {
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = modifier
+        )
+        return
+    }
+    val trackColor = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
+    val thumbColor = if (checked) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+    val borderColor = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+    Box(
+        modifier = modifier
+            .width(42.dp)
+            .height(24.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(trackColor)
+            .border(if (eInkStyle.highContrast) 1.5.dp else 1.dp, borderColor, RoundedCornerShape(12.dp))
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(3.dp),
+        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart
+    ) {
+        Box(
+            modifier = Modifier
+                .size(16.dp)
+                .clip(CircleShape)
+                .background(thumbColor)
+        )
     }
 }
 
@@ -1442,7 +1506,7 @@ private fun StrokeDynamicsAndScratchpadSection(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Switch(
+                EInkReadyToggle(
                     checked = usePressure,
                     onCheckedChange = onTogglePressure,
                     modifier = Modifier.testTag(

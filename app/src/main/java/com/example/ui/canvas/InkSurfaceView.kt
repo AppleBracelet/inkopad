@@ -275,6 +275,7 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
     }
 
     fun attachPerformanceMonitor(monitor: InkPerformanceMonitor) {
+        if (this.perfMonitor === monitor) return
         this.perfMonitor = monitor
         updateDiagnosticsContext()
     }
@@ -1212,13 +1213,14 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
                 panPointer0Id = MotionEvent.INVALID_POINTER_ID
                 panPointer1Id = MotionEvent.INVALID_POINTER_ID
 
-                // Reject large palm contacts early in BOTH STYLUS and FINGER modes (WITHOUT closing open tool menus!)
+                // Reject large palm contacts early in BOTH STYLUS and FINGER modes (WITHOUT closing open tool menus!),
+                // while keeping thresholds generous enough so a normal fingertip can smoothly pan with 1 finger.
                 val touchMajor = event.getTouchMajor(actionIndex)
                 val touchSize = event.getSize(actionIndex)
-                val palmThresholdPx = if (touchInputMode == TouchInputMode.STYLUS) 36f * density else 68f * density
+                val palmThresholdPx = if (touchInputMode == TouchInputMode.STYLUS) 56f * density else 76f * density
                 val isPalmContact = isFingerTouch &&
                     palmRejectionMode != PalmRejectionMode.OFF &&
-                    (touchMajor > palmThresholdPx || touchSize > 0.11f)
+                    (touchMajor > palmThresholdPx || touchSize > 0.24f)
                 if (isPalmContact) {
                     perfMonitor.recordPalmRejection()
                     onPalmRejected?.invoke()
@@ -1226,14 +1228,14 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
                     return true
                 }
 
-                // When a tool popover is open in STYLUS mode, resting a palm/finger on the canvas
-                // MUST NOT close the menu unless it is a clear intentional finger tap (small & not right after stylus).
+                // When a tool popover is open in STYLUS mode, resting a palm on the canvas
+                // MUST NOT close the menu unless it is a clean fingertip tap away from recent stylus activity.
                 if (isUiOverlayOpen && isFingerTouch && touchInputMode == TouchInputMode.STYLUS && palmRejectionMode != PalmRejectionMode.OFF) {
-                    val stylusRecentlyActive = (System.currentTimeMillis() - lastStylusSeenMs) < 2500L
+                    val stylusRecentlyActive = (System.currentTimeMillis() - lastStylusSeenMs) < 2200L
                     val looksLikePalm = palmRejectionMode == PalmRejectionMode.STYLUS_ONLY ||
                         stylusRecentlyActive ||
-                        touchMajor > 26f * density ||
-                        touchSize > 0.08f
+                        touchMajor > 34f * density ||
+                        touchSize > 0.14f
                     if (looksLikePalm) {
                         perfMonitor.recordPalmRejection()
                         onPalmRejected?.invoke()
@@ -1252,8 +1254,9 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
                         perfMonitor.recordTouchEvent(System.nanoTime() - touchStartNs, event.eventTime)
                         return true
                     }
-                    // In SMART mode, suppress accidental palm contact for 1.8s after stylus activity
-                    val stylusRecentlyActive = isFingerTouch && (System.currentTimeMillis() - lastStylusSeenMs) < 1800L
+                    // In SMART mode, brief 500ms post-stylus guard suppresses trailing palm touches while
+                    // allowing responsive 1-finger panning immediately after lifting the pen.
+                    val stylusRecentlyActive = isFingerTouch && (System.currentTimeMillis() - lastStylusSeenMs) < 500L
                     if (stylusRecentlyActive && touchInputMode == TouchInputMode.STYLUS && palmRejectionMode != PalmRejectionMode.OFF) {
                         perfMonitor.recordPalmRejection()
                         onPalmRejected?.invoke()
@@ -1368,7 +1371,7 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
                         val sy = event.getY(idx)
                         if (!singlePanThresholdCrossed) {
                             val distFromStart = hypot(sx - singlePanStartX, sy - singlePanStartY)
-                            if (distFromStart < 14f * density) {
+                            if (distFromStart < 7f * density) {
                                 perfMonitor.recordTouchEvent(System.nanoTime() - touchStartNs, event.eventTime)
                                 return true
                             }
