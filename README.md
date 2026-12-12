@@ -1,3 +1,6 @@
+<p align="center">
+  <img src="icon.jpg" alt="App Icon" width="128" height="128"> </p>
+
 # Inkopad
 
 **Inkopad** is a lightweight, local-first Android companion app for creating and editing handwritten diagrams, sketches, and visual notes on **E-Ink tablets (Bigme B7 Pro Color)** and **conventional Android devices (Samsung / OLED)**.
