@@ -33,6 +33,9 @@ import com.example.engine.InkRenderBackend
 import com.example.engine.InkSceneDrawer
 import com.example.engine.StrokeGeometry
 import com.example.model.ArtisticBrushStyle
+import com.example.model.BrushDefinition
+import com.example.model.BrushKind
+import com.example.model.BuiltInBrushes
 import com.example.model.CanvasLayer
 import com.example.model.DocumentPage
 import com.example.model.DrawingTool
@@ -108,6 +111,7 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
     private var highlighterOpacity: Float = 0.35f
     private var highlighterTip: HighlighterTip = HighlighterTip.ROUND
     private var brushStyle: ArtisticBrushStyle = ArtisticBrushStyle.CHARCOAL
+    private var activeBrushPreset: BrushDefinition = BuiltInBrushes.forKind(BrushKind.CHARCOAL)
     private var brushColorArgb: Long = 0xFF1F2937L
     private var brushWidthDp: Float = 14.0f
     private var brushOpacity: Float = 0.85f
@@ -389,6 +393,7 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
         highlighterOpacity: Float,
         highlighterTip: HighlighterTip,
         brushStyle: ArtisticBrushStyle,
+        activeBrushPreset: BrushDefinition = BuiltInBrushes.fromLegacyStyle(brushStyle),
         brushColorArgb: Long,
         brushWidthDp: Float,
         brushOpacity: Float,
@@ -465,6 +470,7 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
         this.highlighterOpacity = highlighterOpacity
         this.highlighterTip = highlighterTip
         this.brushStyle = brushStyle
+        this.activeBrushPreset = activeBrushPreset
         this.brushColorArgb = brushColorArgb
         this.brushWidthDp = brushWidthDp
         this.brushOpacity = brushOpacity
@@ -617,7 +623,6 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
         lastStylusSeenMs = System.currentTimeMillis()
         onStylusActivity?.invoke()
         rollbackAccidentalPalmPanIfRecent()
-        onCanvasInteractStart?.invoke()
 
         val wx = screenToWorldX(viewX)
         val wy = screenToWorldY(viewY)
@@ -648,7 +653,9 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
         lastTransientRectScreen = null
         activePoints.clear()
         activeRawPoints.clear()
-        cache.clearActiveLayer()
+        // NOTE: Do NOT call cache.clearActiveLayer() here! Bigme ION renders directly onto the
+        // hardware shared buffer without activeBitmap; erasing an 8.5MB ARGB bitmap on every letter
+        // causes main-thread memory bandwidth stalls during fast handwriting.
 
         val clampedWx = wx.coerceIn(0f, effectivePageWidth())
         val clampedWy = wy.coerceIn(0f, effectivePageHeight())
@@ -740,12 +747,18 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
                             points = activePoints,
                             colorArgb = if (isHigh) highlighterColorArgb else brushColorArgb,
                             widthDp = if (isHigh) highlighterWidthDp else brushWidthDp,
-                            usePressure = if (isHigh) false else pressureSensitivity,
+                            usePressure = if (isHigh) false else activeBrushPreset.pressureSensitivity,
                             penStyle = PenStyle.PEN,
                             opacity = if (isHigh) highlighterOpacity else brushOpacity,
-                            isHighlighter = isHigh,
+                            isHighlighter = isHigh || (!isHigh && activeBrushPreset.kind == BrushKind.HIGHLIGHTER),
                             highlighterTip = if (isHigh) highlighterTip else HighlighterTip.ROUND,
-                            brushStyle = if (isHigh) null else brushStyle
+                            brushStyle = if (isHigh) null else brushStyle,
+                            brushSnapshot = if (isHigh) null else activeBrushPreset.copy(
+                                colorArgb = brushColorArgb,
+                                baseSizeDp = brushWidthDp,
+                                opacity = brushOpacity
+                            ),
+                            brushEngineVersion = activeBrushPreset.engineVersion
                         ),
                         density = density,
                         scale = 1f
@@ -949,12 +962,18 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
                             points = activePoints,
                             colorArgb = if (isHigh) highlighterColorArgb else brushColorArgb,
                             widthDp = if (isHigh) highlighterWidthDp else brushWidthDp,
-                            usePressure = if (isHigh) false else pressureSensitivity,
+                            usePressure = if (isHigh) false else activeBrushPreset.pressureSensitivity,
                             penStyle = PenStyle.PEN,
                             opacity = if (isHigh) highlighterOpacity else brushOpacity,
-                            isHighlighter = isHigh,
+                            isHighlighter = isHigh || (!isHigh && activeBrushPreset.kind == BrushKind.HIGHLIGHTER),
                             highlighterTip = if (isHigh) highlighterTip else HighlighterTip.ROUND,
-                            brushStyle = if (isHigh) null else brushStyle
+                            brushStyle = if (isHigh) null else brushStyle,
+                            brushSnapshot = if (isHigh) null else activeBrushPreset.copy(
+                                colorArgb = brushColorArgb,
+                                baseSizeDp = brushWidthDp,
+                                opacity = brushOpacity
+                            ),
+                            brushEngineVersion = activeBrushPreset.engineVersion
                         ),
                         density = density,
                         scale = 1f
@@ -1265,15 +1284,17 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
                         val isStylus = toolType == MotionEvent.TOOL_TYPE_STYLUS
                         val clampedWx = worldX.coerceIn(0f, effectivePageWidth())
                         val clampedWy = worldY.coerceIn(0f, effectivePageHeight())
+                        val startTilt = event.getAxisValue(MotionEvent.AXIS_TILT, actionIndex)
+                        val startOrient = event.getAxisValue(MotionEvent.AXIS_ORIENTATION, actionIndex)
                         val firstPoint = smoother.reset(
                             startWorldX = clampedWx,
                             startWorldY = clampedWy,
                             rawPressure = event.getPressure(actionIndex),
                             timestampMs = now,
                             isStylus = isStylus
-                        )
+                        ).copy(tilt = startTilt, orientation = startOrient, timestampMs = now)
                         activePoints.add(firstPoint)
-                        activeRawPoints.add(StrokePoint(clampedWx, clampedWy, firstPoint.pressure))
+                        activeRawPoints.add(StrokePoint(clampedWx, clampedWy, firstPoint.pressure, startTilt, startOrient, now))
 
                         val command = buildDrawCommand(
                             previousCount = 0,
@@ -1433,7 +1454,9 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
                                 screenY = event.getHistoricalY(idx, h),
                                 rawPressure = event.getHistoricalPressure(idx, h),
                                 sampleTimeMs = event.getHistoricalEventTime(h),
-                                isStylus = isStylus
+                                isStylus = isStylus,
+                                tilt = event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, idx, h),
+                                orientation = event.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, idx, h)
                             )
                         }
                         processInkSample(
@@ -1441,7 +1464,9 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
                             screenY = event.getY(idx),
                             rawPressure = event.getPressure(idx),
                             sampleTimeMs = event.eventTime,
-                            isStylus = isStylus
+                            isStylus = isStylus,
+                            tilt = event.getAxisValue(MotionEvent.AXIS_TILT, idx),
+                            orientation = event.getAxisValue(MotionEvent.AXIS_ORIENTATION, idx)
                         )
 
                         val predicted = if (motionPredictionEnabled && activePoints.size >= 2) {
@@ -1627,7 +1652,9 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
                                 rawPressure = event.getPressure(idx),
                                 sampleTimeMs = event.eventTime,
                                 isStylus = event.getToolType(idx) == MotionEvent.TOOL_TYPE_STYLUS,
-                                forceInclude = true
+                                forceInclude = true,
+                                tilt = event.getAxisValue(MotionEvent.AXIS_TILT, idx),
+                                orientation = event.getAxisValue(MotionEvent.AXIS_ORIENTATION, idx)
                             )
                         }
                     }
@@ -1667,7 +1694,9 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
         rawPressure: Float,
         sampleTimeMs: Long,
         isStylus: Boolean,
-        forceInclude: Boolean = false
+        forceInclude: Boolean = false,
+        tilt: Float = 0f,
+        orientation: Float = 0f
     ) {
         val clampedWorldX = screenToWorldX(screenX).coerceIn(0f, effectivePageWidth())
         val clampedWorldY = screenToWorldY(screenY).coerceIn(0f, effectivePageHeight())
@@ -1683,8 +1712,16 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
             forceInclude = forceInclude
         ) ?: return
         strokeTravelWorld += filtered.stepDistanceWorld
-        activePoints.add(filtered.point)
-        activeRawPoints.add(StrokePoint(clampedWorldX, clampedWorldY, filtered.point.pressure))
+        activePoints.add(
+            filtered.point.copy(
+                tilt = tilt,
+                orientation = orientation,
+                timestampMs = sampleTimeMs
+            )
+        )
+        activeRawPoints.add(
+            StrokePoint(clampedWorldX, clampedWorldY, filtered.point.pressure, tilt, orientation, sampleTimeMs)
+        )
     }
 
     private fun computeSafePredictedPoint(lastReal: StrokePoint, pointerId: Int): StrokePoint? {
@@ -1939,19 +1976,19 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
 
     private fun activeInkUsePressure(): Boolean = when (activeEffectiveTool) {
         DrawingTool.HIGHLIGHTER -> false
-        DrawingTool.BRUSH -> brushUsePressure
+        DrawingTool.BRUSH -> activeBrushPreset.pressureSensitivity
         else -> pressureSensitivity
     }
 
     private fun activeInkSmoothingPercent(): Int = when (activeEffectiveTool) {
         DrawingTool.HIGHLIGHTER -> highlighterSmoothingPercent
-        DrawingTool.BRUSH -> brushSmoothingPercent
+        DrawingTool.BRUSH -> activeBrushPreset.smoothingPercent
         else -> penSmoothingPercent
     }
 
     private fun activeInkStabilizationPercent(): Int = when (activeEffectiveTool) {
         DrawingTool.HIGHLIGHTER -> highlighterStabilizationPercent
-        DrawingTool.BRUSH -> brushStabilizationPercent
+        DrawingTool.BRUSH -> activeBrushPreset.stabilizationPercent
         else -> penStabilizationPercent
     }
 
@@ -1967,24 +2004,34 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
         }
         val isHigh = activeEffectiveTool == DrawingTool.HIGHLIGHTER
         val isBrush = activeEffectiveTool == DrawingTool.BRUSH
+        val isBrushHighlighter = isBrush && activeBrushPreset.kind == BrushKind.HIGHLIGHTER
+        val brushSnap = if (isBrush) {
+            activeBrushPreset.copy(
+                colorArgb = brushColorArgb,
+                baseSizeDp = brushWidthDp,
+                opacity = brushOpacity
+            )
+        } else null
         val completed = InkStroke(
             points = activePoints.toList(),
             colorArgb = activeInkColorArgb(),
             widthDp = activeInkWidthDp(),
             usePressure = activeInkUsePressure(),
             penStyle = activeInkPenStyle(),
-            nibAngleDeg = nibAngleDeg,
+            nibAngleDeg = if (isBrush) activeBrushPreset.nibAngleDeg else nibAngleDeg,
             opacity = activeInkOpacity(),
-            isHighlighter = isHigh,
+            isHighlighter = isHigh || isBrushHighlighter,
             highlighterTip = if (isHigh) highlighterTip else HighlighterTip.ROUND,
-            brushStyle = if (isBrush) brushStyle else null,
+            brushStyle = if (isBrush) (activeBrushPreset.kind.toLegacyArtisticStyle() ?: brushStyle) else null,
             layerId = activeLayerId,
             smoothingPercent = activeInkSmoothingPercent(),
-            rawPoints = if (activeRawPoints.isNotEmpty()) activeRawPoints.toList() else null
+            rawPoints = if (activeRawPoints.isNotEmpty()) activeRawPoints.toList() else null,
+            brushSnapshot = brushSnap,
+            brushEngineVersion = activeBrushPreset.engineVersion
         )
         val isTopVisibleLayer = layers.lastOrNull { it.visible }?.id == activeLayerId
         // Highlighter strokes sit behind opaque ink, and strokes on lower layers must tuck under upper layers
-        val appended = if (!isHigh && isTopVisibleLayer) {
+        val appended = if (!isHigh && !isBrushHighlighter && isTopVisibleLayer) {
             cache.appendStrokeIncremental(
                 stroke = completed,
                 pageWidthPx = effectivePageWidth(),

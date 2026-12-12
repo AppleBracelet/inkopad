@@ -439,6 +439,7 @@ fun InkNoteApp(viewModel: InkNoteViewModel) {
                         highlighterOpacity = preferences.penConfig.highlighterOpacity,
                         highlighterTip = preferences.penConfig.highlighterTip,
                         brushStyle = preferences.penConfig.brushStyle,
+                        activeBrushPreset = preferences.penConfig.activeBrushPreset(),
                         brushColorArgb = preferences.penConfig.brushColorArgb,
                         brushWidthDp = preferences.penConfig.brushWidthDp,
                         brushOpacity = preferences.penConfig.brushOpacity,
@@ -519,12 +520,12 @@ fun InkNoteApp(viewModel: InkNoteViewModel) {
                         )
                     }
 
-                    // Pen & Calligraphy Popover (E-Ink tap-first, zero sliders)
+                    // Pen & Calligraphy Popover (compact floating panel)
                     if (uiState.isPenMenuOpen) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                             contentAlignment = Alignment.TopStart
                         ) {
                             val penToolKey = PenConfig.penKey(preferences.penConfig.penStyle)
@@ -550,7 +551,7 @@ fun InkNoteApp(viewModel: InkNoteViewModel) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                             contentAlignment = Alignment.TopStart
                         ) {
                             HighlighterConfigPopover(
@@ -563,24 +564,24 @@ fun InkNoteApp(viewModel: InkNoteViewModel) {
                         }
                     }
 
-                    // Artistic Sketchbook Brush Popover
+                    // 11-Brush Artistic Studio Popover
                     if (uiState.isBrushMenuOpen) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                             contentAlignment = Alignment.TopStart
                         ) {
-                            val brushToolKey = PenConfig.brushKey(preferences.penConfig.brushStyle)
                             BrushConfigPopover(
                                 penConfig = preferences.penConfig,
-                                onSelectBrushStyle = { viewModel.setBrushStyle(it) },
+                                onSelectBrushPreset = { viewModel.selectBrushPreset(it) },
+                                onUpdateActiveBrush = { viewModel.updateActiveBrushPreset(it) },
+                                onDuplicatePreset = { viewModel.duplicateActiveBrushPreset() },
+                                onDeleteCustomPreset = { viewModel.deleteCustomBrushPreset(it) },
+                                onRestoreDefaults = { viewModel.restoreActiveBrushDefaults() },
                                 onSelectColor = { viewModel.setBrushColor(it) },
                                 onUpdateWidth = { viewModel.setBrushWidth(it) },
-                                onUpdateOpacity = { viewModel.setBrushOpacity(it) },
-                                onUpdateSmoothing = { viewModel.setToolSmoothing(brushToolKey, it) },
-                                onUpdateStabilization = { viewModel.setToolStabilization(brushToolKey, it) },
-                                onTogglePressure = { viewModel.setToolPressure(brushToolKey, it) }
+                                onUpdateOpacity = { viewModel.setBrushOpacity(it) }
                             )
                         }
                     }
@@ -590,7 +591,7 @@ fun InkNoteApp(viewModel: InkNoteViewModel) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                             contentAlignment = Alignment.TopStart
                         ) {
                             EraserConfigPopover(

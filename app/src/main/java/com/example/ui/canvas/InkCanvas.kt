@@ -10,6 +10,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.example.engine.BigmeProbeReport
 import com.example.engine.InkPerformanceMonitor
 import com.example.model.ArtisticBrushStyle
+import com.example.model.BrushDefinition
+import com.example.model.BuiltInBrushes
 import com.example.model.CanvasLayer
 import com.example.model.DrawingTool
 import com.example.model.EraserMode
@@ -52,6 +54,7 @@ fun InkCanvas(
     highlighterOpacity: Float,
     highlighterTip: HighlighterTip,
     brushStyle: ArtisticBrushStyle,
+    activeBrushPreset: BrushDefinition = BuiltInBrushes.fromLegacyStyle(brushStyle),
     brushColorArgb: Long,
     brushWidthDp: Float,
     brushOpacity: Float,
@@ -150,6 +153,7 @@ fun InkCanvas(
                 highlighterOpacity = highlighterOpacity,
                 highlighterTip = highlighterTip,
                 brushStyle = brushStyle,
+                activeBrushPreset = activeBrushPreset,
                 brushColorArgb = brushColorArgb,
                 brushWidthDp = brushWidthDp,
                 brushOpacity = brushOpacity,

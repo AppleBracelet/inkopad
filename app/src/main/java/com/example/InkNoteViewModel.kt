@@ -35,6 +35,8 @@ import com.example.model.AppLanguage
 import com.example.model.AppPreferencesState
 import com.example.model.AppThemeMode
 import com.example.model.ArtisticBrushStyle
+import com.example.model.BrushDefinition
+import com.example.model.BuiltInBrushes
 import com.example.model.CanvasLayer
 import com.example.model.CompanionApp
 import com.example.model.DocumentPage
@@ -1414,12 +1416,25 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun recolorSelectedStrokes(colorArgb: Long) {
-        transformSelectedStrokes { selected -> selected.map { it.copy(colorArgb = colorArgb) } }
+        transformSelectedStrokes { selected ->
+            selected.map {
+                it.copy(
+                    colorArgb = colorArgb,
+                    brushSnapshot = it.brushSnapshot?.copy(colorArgb = colorArgb)
+                )
+            }
+        }
     }
 
     fun adjustSelectedStrokesWidth(deltaDp: Float) {
         transformSelectedStrokes { selected ->
-            selected.map { it.copy(widthDp = (it.widthDp + deltaDp).coerceIn(1f, 44f)) }
+            selected.map {
+                val nextW = (it.widthDp + deltaDp).coerceIn(1f, 52f)
+                it.copy(
+                    widthDp = nextW,
+                    brushSnapshot = it.brushSnapshot?.copy(baseSizeDp = nextW)
+                )
+            }
         }
     }
 
@@ -1630,25 +1645,128 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setBrushStyle(style: ArtisticBrushStyle) {
-        _preferences.update { it.copy(penConfig = it.penConfig.copy(brushStyle = style)) }
-        viewModelScope.launch { preferencesRepository.setBrushStyle(style) }
+        val targetId = BuiltInBrushes.fromLegacyStyle(style).id
+        selectBrushPreset(targetId)
+    }
+
+    fun selectBrushPreset(presetId: String) {
+        val current = _preferences.value.penConfig
+        val preset = current.brushPresets.firstOrNull { it.id == presetId } ?: return
+        val legacyStyle = preset.kind.toLegacyArtisticStyle() ?: current.brushStyle
+        _preferences.update {
+            it.copy(
+                penConfig = it.penConfig.copy(
+                    activeBrushPresetId = preset.id,
+                    brushStyle = legacyStyle,
+                    brushWidthDp = preset.baseSizeDp,
+                    brushColorArgb = preset.colorArgb,
+                    brushOpacity = preset.opacity
+                )
+            )
+        }
+        viewModelScope.launch {
+            preferencesRepository.setActiveBrushPresetId(preset.id)
+            preferencesRepository.setBrushStyle(legacyStyle)
+            preferencesRepository.setBrushWidth(preset.baseSizeDp)
+            preferencesRepository.setBrushColor(preset.colorArgb)
+            preferencesRepository.setBrushOpacity(preset.opacity)
+        }
+    }
+
+    fun updateActiveBrushPreset(transform: (BrushDefinition) -> BrushDefinition) {
+        val current = _preferences.value.penConfig
+        val active = current.activeBrushPreset()
+        val updatedPreset = transform(active)
+        val updatedList = current.brushPresets.map { if (it.id == active.id) updatedPreset else it }
+        _preferences.update {
+            it.copy(
+                penConfig = it.penConfig.copy(
+                    brushPresets = updatedList,
+                    brushWidthDp = updatedPreset.baseSizeDp,
+                    brushColorArgb = updatedPreset.colorArgb,
+                    brushOpacity = updatedPreset.opacity
+                )
+            )
+        }
+        viewModelScope.launch {
+            preferencesRepository.saveBrushPresets(updatedList)
+            preferencesRepository.setBrushWidth(updatedPreset.baseSizeDp)
+            preferencesRepository.setBrushColor(updatedPreset.colorArgb)
+            preferencesRepository.setBrushOpacity(updatedPreset.opacity)
+        }
+    }
+
+    fun duplicateActiveBrushPreset() {
+        val current = _preferences.value.penConfig
+        val active = current.activeBrushPreset()
+        val copy = active.copy(
+            id = "custom_${java.util.UUID.randomUUID().toString().take(8)}",
+            name = "${active.name} ★",
+            isBuiltIn = false
+        )
+        val updatedList = current.brushPresets + copy
+        _preferences.update {
+            it.copy(
+                penConfig = it.penConfig.copy(
+                    brushPresets = updatedList,
+                    activeBrushPresetId = copy.id
+                )
+            )
+        }
+        viewModelScope.launch {
+            preferencesRepository.saveBrushPresets(updatedList)
+            preferencesRepository.setActiveBrushPresetId(copy.id)
+        }
+    }
+
+    fun deleteCustomBrushPreset(presetId: String) {
+        val current = _preferences.value.penConfig
+        val target = current.brushPresets.firstOrNull { it.id == presetId } ?: return
+        if (target.isBuiltIn) return
+        val updatedList = current.brushPresets.filterNot { it.id == presetId }
+        val nextActive = if (current.activeBrushPresetId == presetId) {
+            BuiltInBrushes.forKind(target.kind).id
+        } else {
+            current.activeBrushPresetId
+        }
+        _preferences.update {
+            it.copy(
+                penConfig = it.penConfig.copy(
+                    brushPresets = updatedList,
+                    activeBrushPresetId = nextActive
+                )
+            )
+        }
+        viewModelScope.launch {
+            preferencesRepository.saveBrushPresets(updatedList)
+            preferencesRepository.setActiveBrushPresetId(nextActive)
+        }
+    }
+
+    fun restoreActiveBrushDefaults() {
+        val current = _preferences.value.penConfig
+        val active = current.activeBrushPreset()
+        val factory = BuiltInBrushes.forKind(active.kind)
+        val restored = factory.copy(
+            id = active.id,
+            name = if (active.isBuiltIn) factory.name else active.name,
+            isBuiltIn = active.isBuiltIn
+        )
+        updateActiveBrushPreset { restored }
     }
 
     fun setBrushWidth(widthDp: Float) {
-        val clamped = widthDp.coerceIn(3f, 44f)
-        _preferences.update { it.copy(penConfig = it.penConfig.copy(brushWidthDp = clamped)) }
-        viewModelScope.launch { preferencesRepository.setBrushWidth(clamped) }
+        val clamped = widthDp.coerceIn(1.5f, 52f)
+        updateActiveBrushPreset { it.copy(baseSizeDp = clamped) }
     }
 
     fun setBrushColor(argb: Long) {
-        _preferences.update { it.copy(penConfig = it.penConfig.copy(brushColorArgb = argb)) }
-        viewModelScope.launch { preferencesRepository.setBrushColor(argb) }
+        updateActiveBrushPreset { it.copy(colorArgb = argb) }
     }
 
     fun setBrushOpacity(opacity: Float) {
-        val clamped = opacity.coerceIn(0.15f, 1.0f)
-        _preferences.update { it.copy(penConfig = it.penConfig.copy(brushOpacity = clamped)) }
-        viewModelScope.launch { preferencesRepository.setBrushOpacity(clamped) }
+        val clamped = opacity.coerceIn(0.10f, 1.0f)
+        updateActiveBrushPreset { it.copy(opacity = clamped) }
     }
 
     fun setMonochromeMode(enabled: Boolean) {

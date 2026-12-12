@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Shader
+import com.example.engine.ArtisticBrushRenderer
 import com.example.model.ArtisticBrushStyle
 import com.example.model.HighlighterTip
 import com.example.model.InkStroke
@@ -74,6 +75,7 @@ class InkStrokeRenderer {
     private var cachedPastelShader: BitmapShader? = null
     private var cachedPastelBitmap: Bitmap? = null
 
+    private val artisticBrushRenderer = ArtisticBrushRenderer()
     private val quadPath = Path()
 
     private fun getPencilShader(colorInt: Int): BitmapShader {
@@ -275,7 +277,22 @@ class InkStrokeRenderer {
         val colorInt = applyOpacity(stroke.colorArgb, effectiveOpacity)
         val baseWidthPx = stroke.widthDp * density * scale
 
-        // Artistic Sketchbook Brushes (Charcoal, Watercolor, Ink Brush, Soft Pastel)
+        // Modular 11-brush engine (versioned BrushDefinition snapshot takes priority)
+        val brushSnapshot = stroke.brushSnapshot
+        if (brushSnapshot != null) {
+            artisticBrushRenderer.drawStroke(
+                canvas = canvas,
+                stroke = stroke,
+                brush = brushSnapshot,
+                density = density,
+                scale = scale,
+                offsetX = offsetX,
+                offsetY = offsetY
+            )
+            return
+        }
+
+        // Legacy Artistic Sketchbook Brushes (Charcoal, Watercolor, Ink Brush, Soft Pastel)
         if (stroke.brushStyle != null) {
             drawArtisticBrushStroke(
                 canvas = canvas,

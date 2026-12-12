@@ -90,6 +90,8 @@ class BigmeNativeSurfaceBackend(
     private var mUpdateRotation: Method? = null
     private var mDisconnect: Method? = null
     private var mUnBindView: Method? = null
+    @Volatile
+    private var cachedIonCanvas: Canvas? = null
 
     @Volatile
     private var isSurfaceReady = false
@@ -171,15 +173,15 @@ class BigmeNativeSurfaceBackend(
     val isDaemonConnected: Boolean get() = isConnected
 
     /**
-     * True when Bigme's binder InputListener has actively delivered pen events recently,
-     * telling [InkSurfaceView] to ignore duplicate MotionEvent stylus strokes.
+     * True once Bigme's binder InputListener has delivered at least one pen event in this session
+     * while ION pen mode is active. No artificial idle timeout, so Android MotionEvent can NEVER
+     * collide with HandwrittenClient and corrupt strokes after a reading/thinking pause!
      */
     fun isDaemonDeliveringStylusEvents(): Boolean {
         return isConnected &&
             penModeActive &&
             !uiOverlayBlocking &&
-            daemonEventCounter.get() > 0 &&
-            (SystemClock.uptimeMillis() - lastDaemonEventUptimeMs) < 10_000L
+            daemonEventCounter.get() > 0
     }
 
     fun updateLivePenStyle(widthPx: Float, colorInt: Int, usePressure: Boolean = liveUsePressure) {
@@ -350,6 +352,7 @@ class BigmeNativeSurfaceBackend(
             mUpdateRotation = updateRotation
             mDisconnect = disconnect
             mUnBindView = unBind
+            cachedIonCanvas = runCatching { getCanvas.invoke(client) as? Canvas }.getOrNull()
             isConnected = true
 
             runCatching { setBlend?.invoke(client, true) }
@@ -681,6 +684,7 @@ class BigmeNativeSurfaceBackend(
         mainHandler.removeCallbacks(pendingSurfaceCommitRunnable)
         pendingSurfaceCommit = false
         daemonEventQueue.clear()
+        cachedIonCanvas = null
         val c = clientObj
         clientObj = null
         isConnected = false
@@ -723,12 +727,24 @@ class BigmeNativeSurfaceBackend(
         private var lastX = 0f
         private var lastY = 0f
         private var lastIonPressure = 0.6f
+        private var avgStepDist = 0f
+        private var strokeSampleCount = 0
+        private var pendingOutlierX = Float.NaN
+        private var pendingOutlierY = Float.NaN
         private var strokePaintingToIon = false
         private var firstMoveOfStroke = false
         private var lastCommitMs = 0L
         private var strokeDownWallNs = 0L
         private val accumDirty = Rect()
         private var hasAccumDirty = false
+
+        private fun resolveIonCanvas(client: Any): Canvas? {
+            val cached = cachedIonCanvas
+            if (cached != null) return cached
+            val fresh = runCatching { mGetCanvas?.invoke(client) as? Canvas }.getOrNull()
+            cachedIonCanvas = fresh
+            return fresh
+        }
 
         private fun isInsideLivePageClip(x: Float, y: Float): Boolean {
             val l = livePageClipLeft
@@ -767,9 +783,12 @@ class BigmeNativeSurfaceBackend(
 
                 val isEraser = (tool == TOOL_RUBBER)
                 val c = clientObj
+                var emitX = x
+                var emitY = y
+                var skipForwardToUi = false
 
                 if (c != null && !isEraser) {
-                    val ionCanvas = runCatching { mGetCanvas?.invoke(c) as? Canvas }.getOrNull()
+                    val ionCanvas = resolveIonCanvas(c)
                     if (ionCanvas != null) {
                         when (action) {
                             ACTION_DOWN -> {
@@ -779,6 +798,10 @@ class BigmeNativeSurfaceBackend(
                                 mainHandler.removeCallbacks(pendingSurfaceCommitRunnable)
                                 lastX = x
                                 lastY = y
+                                avgStepDist = 0f
+                                strokeSampleCount = 1
+                                pendingOutlierX = Float.NaN
+                                pendingOutlierY = Float.NaN
                                 lastIonPressure = if (rawP <= 0.01f) 0.6f else rawP.coerceIn(0.15f, 1.2f)
                                 strokePaintingToIon = liveActiveLayerEditable && isInsideLivePageClip(x, y)
                                 firstMoveOfStroke = true
@@ -827,7 +850,33 @@ class BigmeNativeSurfaceBackend(
                                 }
                             }
                             ACTION_MOVE -> {
-                                if (strokePaintingToIon) {
+                                val dx = x - lastX
+                                val dy = y - lastY
+                                val stepDist = kotlin.math.hypot(dx, dy)
+                                // Skip zero-delta duplicates so ION and main-thread queue stay clean
+                                if (stepDist < 0.5f) {
+                                    skipForwardToUi = true
+                                } else if (strokeSampleCount >= 2 && stepDist > 85f && avgStepDist < 14f) {
+                                    // Active capacitive pen single-sample spike guard: require confirmation
+                                    // from a second nearby sample before accepting a massive instantaneous jump.
+                                    if (pendingOutlierX.isNaN() ||
+                                        kotlin.math.hypot(x - pendingOutlierX, y - pendingOutlierY) > 45f
+                                    ) {
+                                        pendingOutlierX = x
+                                        pendingOutlierY = y
+                                        skipForwardToUi = true
+                                    } else {
+                                        pendingOutlierX = Float.NaN
+                                        pendingOutlierY = Float.NaN
+                                    }
+                                } else {
+                                    pendingOutlierX = Float.NaN
+                                    pendingOutlierY = Float.NaN
+                                }
+
+                                if (!skipForwardToUi && strokePaintingToIon) {
+                                    avgStepDist = if (strokeSampleCount <= 1) stepDist else (avgStepDist * 0.7f + stepDist * 0.3f)
+                                    strokeSampleCount++
                                     val clampedP = if (rawP <= 0.01f) lastIonPressure else rawP.coerceIn(0.15f, 1.2f)
                                     lastIonPressure = lastIonPressure * 0.30f + clampedP * 0.70f
                                     ionPaint.strokeWidth = (
@@ -872,7 +921,9 @@ class BigmeNativeSurfaceBackend(
                                         }
                                     }
 
-                                    if (firstMoveOfStroke || (nowUptime - lastCommitMs) >= COMMIT_INTERVAL_MS) {
+                                    val shouldFlush = (firstMoveOfStroke && (stepDist >= 5f || (nowUptime - lastCommitMs) >= 8L)) ||
+                                        (nowUptime - lastCommitMs) >= COMMIT_INTERVAL_MS
+                                    if (shouldFlush) {
                                         val wasFirst = firstMoveOfStroke
                                         firstMoveOfStroke = false
                                         runCatching {
@@ -887,11 +938,22 @@ class BigmeNativeSurfaceBackend(
                                         hasAccumDirty = false
                                         lastCommitMs = nowUptime
                                     }
+                                    lastX = x
+                                    lastY = y
+                                } else if (!skipForwardToUi) {
+                                    lastX = x
+                                    lastY = y
                                 }
-                                lastX = x
-                                lastY = y
                             }
                             ACTION_UP, ACTION_LEAVE -> {
+                                // Active capacitive pen liftoff hook guard: as the tip breaks capacitance
+                                // on rapid lift, raw /dev/input can emit a stray jump with near-zero pressure.
+                                // Clamp the endpoint to the last clean coordinate so letters never get hooks.
+                                val liftJump = kotlin.math.hypot(x - lastX, y - lastY)
+                                if (strokeSampleCount >= 2 && liftJump > 14f && rawP <= 0.05f) {
+                                    emitX = lastX
+                                    emitY = lastY
+                                }
                                 if (strokePaintingToIon && hasAccumDirty) {
                                     runCatching {
                                         mInValidate?.invoke(c, accumDirty, MODE_HANDWRITE)
@@ -900,9 +962,11 @@ class BigmeNativeSurfaceBackend(
                                 }
                                 strokePaintingToIon = false
                                 binderStrokeInProgress = false
-                                lastX = x
-                                lastY = y
+                                lastX = emitX
+                                lastY = emitY
                                 strokeDownWallNs = 0L
+                                pendingOutlierX = Float.NaN
+                                pendingOutlierY = Float.NaN
                             }
                         }
                     }
@@ -916,18 +980,20 @@ class BigmeNativeSurfaceBackend(
                     }
                 }
 
-                daemonEventQueue.add(
-                    DaemonTouchEvent(
-                        action = action,
-                        x = x,
-                        y = y,
-                        pressure = rawP,
-                        timestampMs = nowUptime,
-                        isEraser = isEraser
+                if (!skipForwardToUi) {
+                    daemonEventQueue.add(
+                        DaemonTouchEvent(
+                            action = action,
+                            x = emitX,
+                            y = emitY,
+                            pressure = rawP,
+                            timestampMs = nowUptime,
+                            isEraser = isEraser
+                        )
                     )
-                )
-                if (drainScheduled.compareAndSet(false, true)) {
-                    mainHandler.post(drainDaemonEventsRunnable)
+                    if (drainScheduled.compareAndSet(false, true)) {
+                        mainHandler.post(drainDaemonEventsRunnable)
+                    }
                 }
                 return 0
             }

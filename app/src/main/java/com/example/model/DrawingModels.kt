@@ -137,7 +137,10 @@ data class StrokeTuning(
 data class StrokePoint(
     val x: Float,
     val y: Float,
-    val pressure: Float = 1f
+    val pressure: Float = 1f,
+    val tilt: Float = 0f,
+    val orientation: Float = 0f,
+    val timestampMs: Long = 0L
 )
 
 data class InkStroke(
@@ -154,7 +157,9 @@ data class InkStroke(
     val brushStyle: ArtisticBrushStyle? = null,
     val layerId: String? = null,
     val smoothingPercent: Int = 15,
-    val rawPoints: List<StrokePoint>? = null
+    val rawPoints: List<StrokePoint>? = null,
+    val brushSnapshot: BrushDefinition? = null,
+    val brushEngineVersion: Int = BrushDefinition.CURRENT_ENGINE_VERSION
 ) {
     val cachedBounds: StrokeBounds by lazy(LazyThreadSafetyMode.PUBLICATION) {
         computeBounds()
@@ -317,6 +322,8 @@ data class PenConfig(
     val brushWidthDp: Float = 14.0f,
     val brushColorArgb: Long = 0xFF1F2937L,
     val brushOpacity: Float = 0.85f,
+    val activeBrushPresetId: String = BuiltInBrushes.ID_CHARCOAL,
+    val brushPresets: List<BrushDefinition> = BuiltInBrushes.ALL,
     val toolTunings: Map<String, StrokeTuning> = DEFAULT_TOOL_TUNINGS
 ) {
     val activeWidthDp: Float
@@ -324,6 +331,10 @@ data class PenConfig(
 
     val activeColorArgb: Long
         get() = paletteColorsArgb.getOrElse(selectedColorIndex) { DEFAULT_PALETTE_ARGB[0] }
+
+    fun activeBrushPreset(): BrushDefinition =
+        brushPresets.firstOrNull { it.id == activeBrushPresetId }
+            ?: BuiltInBrushes.fromLegacyStyle(brushStyle)
 
     fun tuningForKey(key: String): StrokeTuning =
         toolTunings[key] ?: DEFAULT_TOOL_TUNINGS[key] ?: StrokeTuning()

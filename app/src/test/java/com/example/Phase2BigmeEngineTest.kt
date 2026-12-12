@@ -4,6 +4,8 @@ import com.example.engine.AdaptiveStrokeSmoother
 import com.example.engine.BigmeEpdBridge
 import com.example.engine.DeviceCapabilities
 import com.example.engine.InkPerformanceMonitor
+import com.example.model.BrushKind
+import com.example.model.BuiltInBrushes
 import com.example.model.PenConfig
 import com.example.model.PenStyle
 import com.example.ui.canvas.InkStrokeRenderer
@@ -169,5 +171,14 @@ class Phase2BigmeEngineTest {
 
         assertEquals(20f, rawStep.point.x, 0.001f)
         assertTrue("100% stabilization should lag behind raw coordinate (< 15f), got ${heavyStep.point.x}", heavyStep.point.x < 15f)
+    }
+
+    @Test
+    fun builtInBrushSuite_containsAll11DistinctBrushes() {
+        assertEquals(11, BuiltInBrushes.ALL.size)
+        assertEquals(BrushKind.entries.toSet(), BuiltInBrushes.ALL.map { it.kind }.toSet())
+        val ballpoint = BuiltInBrushes.forKind(BrushKind.BALLPOINT_PEN)
+        assertEquals(0, ballpoint.smoothingPercent)
+        assertEquals(0, ballpoint.stabilizationPercent)
     }
 }

@@ -11,6 +11,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import com.example.codec.PngVectorCodec
+import com.example.model.BrushDefinition
+import com.example.model.BrushKind
+import com.example.model.BuiltInBrushes
 import com.example.model.DocumentPage
 import com.example.model.HighlighterTip
 import com.example.model.InkStroke
@@ -351,5 +354,45 @@ class ExampleRobolectricTest {
         assertEquals(0.35f, decoded.pages[0].strokes[0].opacity, 0.01f)
         assertEquals(2200f, decoded.pages[0].pageHeightPx, 0.5f)
         assertEquals("s2", decoded.pages[1].strokes[0].id)
+    }
+
+    @Test
+    fun brushEngineV1_preserves11BrushSnapshotAndTiltThroughCodec() {
+        val watercolor = BuiltInBrushes.forKind(BrushKind.WATERCOLOR).copy(
+            baseSizeDp = 22f,
+            colorArgb = 0xFF0E7490L,
+            tiltSensitivity = 0.65f
+        )
+        val stroke = InkStroke(
+            id = "art-wc-1",
+            points = listOf(
+                StrokePoint(10f, 20f, pressure = 0.5f, tilt = 0.45f, orientation = 1.1f, timestampMs = 100L),
+                StrokePoint(90f, 65f, pressure = 0.9f, tilt = 0.55f, orientation = 1.2f, timestampMs = 116L)
+            ),
+            colorArgb = watercolor.colorArgb,
+            widthDp = watercolor.baseSizeDp,
+            opacity = watercolor.opacity,
+            brushSnapshot = watercolor,
+            brushEngineVersion = BrushDefinition.CURRENT_ENGINE_VERSION
+        )
+        val json = PngVectorCodec.serializePayload(
+            drawingId = "art-doc",
+            title = "Acuarela",
+            template = PaperTemplate.BLANK,
+            templateSpacing = TemplateSpacing.STANDARD,
+            strokes = listOf(stroke),
+            canvasWidth = 1000f,
+            canvasHeight = 1400f
+        )
+        val decoded = PngVectorCodec.deserializePayload(json)
+        assertNotNull(decoded)
+        val restored = decoded!!.strokes.first()
+        val snap = restored.brushSnapshot
+        assertNotNull(snap)
+        assertEquals(BrushKind.WATERCOLOR, snap!!.kind)
+        assertEquals(22f, snap.baseSizeDp, 0.01f)
+        assertEquals(0.65f, snap.tiltSensitivity, 0.01f)
+        assertEquals(0.45f, restored.points[0].tilt, 0.01f)
+        assertEquals(116L, restored.points[1].timestampMs)
     }
 }

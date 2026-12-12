@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -25,20 +26,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Create
-import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.HistoryEdu
 import androidx.compose.material.icons.rounded.ModeEdit
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -50,10 +54,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.engine.AdaptiveStrokeSmoother
 import com.example.model.ArtisticBrushStyle
+import com.example.model.BrushDefinition
+import com.example.model.BrushKind
+import com.example.model.BrushTextureType
 import com.example.model.EraserMode
 import com.example.model.HighlighterTip
 import com.example.model.InkStroke
@@ -63,12 +71,13 @@ import com.example.model.StrokePoint
 import com.example.ui.canvas.InkStrokeRenderer
 import com.example.ui.theme.LocalEInkStyle
 import com.example.ui.theme.LocalStrings
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * E-Ink-friendly Pen & Calligraphy configuration popover:
- * Zero drag-sliders required — uses tap-first presets, +/- steppers, and a curated
- * 18-color Kaleido 3 grid for fast, ghost-free customization.
+ * Redesigned compact E-Ink-friendly Pen & Calligraphy popover.
+ * Keeps style, thickness slots, and colors in tight single rows (~185dp tall default)
+ * with collapsible fine-tuning + live scratchpad and compact spectrum color picker.
  */
 @Composable
 fun PenConfigPopover(
@@ -88,18 +97,20 @@ fun PenConfigPopover(
 ) {
     val eInkStyle = LocalEInkStyle.current
     val strings = LocalStrings.current
-    val borderWidth = if (eInkStyle.highContrast) 2.dp else 1.dp
+    val borderWidth = if (eInkStyle.highContrast) 1.8.dp else 1.dp
     var showColorCustomizer by remember { mutableStateOf(false) }
+    var showFineTuning by remember { mutableStateOf(false) }
 
     val selectedWidth = penConfig.activeWidthDp
     val selectedColorArgb = penConfig.activeColorArgb
+    val activePenTuning = penConfig.activePenTuning()
 
     Surface(
         modifier = modifier
-            .widthIn(max = 420.dp)
+            .widthIn(max = 308.dp)
             .fillMaxWidth()
             .testTag("pen_config_popover"),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(11.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(borderWidth, MaterialTheme.colorScheme.outline),
         tonalElevation = 0.dp,
@@ -108,19 +119,13 @@ fun PenConfigPopover(
         Column(
             modifier = Modifier
                 .verticalScroll(rememberScrollState())
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(9.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Section 0: Pen Style (Bolígrafo, Lápiz, Caligrafía)
-            Text(
-                text = strings.strokeToolTitle,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-
+            // Row 1: Compact Pen Style segmented chips
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 PenStyle.entries.forEach { style ->
                     val isSelected = penConfig.penStyle == style
@@ -136,58 +141,40 @@ fun PenConfigPopover(
                         onClick = { onSelectPenStyle(style) },
                         modifier = Modifier
                             .weight(1f)
-                            .height(40.dp)
+                            .height(30.dp)
                     ) {
                         Icon(
                             imageVector = icon,
                             contentDescription = strings.penStyleLabel(style),
                             tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(14.dp)
                         )
-                        Spacer(modifier = Modifier.size(4.dp))
+                        Spacer(modifier = Modifier.width(3.dp))
                         Text(
                             text = strings.penStyleLabel(style),
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelSmall,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
             }
 
-            // Calligraphy Nib Angle selector (tap presets + -5°/+5° steppers)
+            // Calligraphy Nib Angle compact inline pills
             if (penConfig.penStyle == PenStyle.CALLIGRAPHY) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Ángulo plumilla: ${penConfig.nibAngleDeg.roundToInt()}°",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = "${penConfig.nibAngleDeg.roundToInt()}°",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        StepButton(
-                            icon = Icons.Rounded.Remove,
-                            contentDescription = "Reducir ángulo",
-                            highContrast = eInkStyle.highContrast,
-                            onClick = { onUpdateNibAngle((penConfig.nibAngleDeg - 5f).coerceAtLeast(15f)) }
-                        )
-                        StepButton(
-                            icon = Icons.Rounded.Add,
-                            contentDescription = "Aumentar ángulo",
-                            highContrast = eInkStyle.highContrast,
-                            onClick = { onUpdateNibAngle((penConfig.nibAngleDeg + 5f).coerceAtMost(75f)) }
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
                     listOf(20f, 30f, 40f, 55f, 70f).forEach { angle ->
-                        val active = kotlin.math.abs(penConfig.nibAngleDeg - angle) < 3f
+                        val active = abs(penConfig.nibAngleDeg - angle) < 3f
                         TapOptionButton(
                             selected = active,
                             highContrast = eInkStyle.highContrast,
@@ -195,11 +182,11 @@ fun PenConfigPopover(
                             onClick = { onUpdateNibAngle(angle) },
                             modifier = Modifier
                                 .weight(1f)
-                                .height(34.dp)
+                                .height(25.dp)
                         ) {
                             Text(
                                 text = "${angle.toInt()}°",
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelSmall,
                                 color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                             )
                         }
@@ -207,63 +194,15 @@ fun PenConfigPopover(
                 }
             }
 
-            HorizontalDivider(thickness = borderWidth, color = MaterialTheme.colorScheme.outline)
-
-            // Section 1: 3 Customizable Thickness Presets + Tap-first +/- & quick chips
+            // Row 2: Compact Thickness slots + stepper
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = strings.widthProfilesTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    StepButton(
-                        icon = Icons.Rounded.Remove,
-                        contentDescription = "Reducir grosor",
-                        highContrast = eInkStyle.highContrast,
-                        testTag = "pen_width_minus",
-                        onClick = {
-                            onUpdateWidthSlot(
-                                penConfig.selectedWidthIndex,
-                                (selectedWidth - 0.5f).coerceAtLeast(1f)
-                            )
-                        }
-                    )
-                    Text(
-                        text = "${(selectedWidth * 10).roundToInt() / 10f} dp",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    StepButton(
-                        icon = Icons.Rounded.Add,
-                        contentDescription = "Aumentar grosor",
-                        highContrast = eInkStyle.highContrast,
-                        testTag = "pen_width_plus",
-                        onClick = {
-                            onUpdateWidthSlot(
-                                penConfig.selectedWidthIndex,
-                                (selectedWidth + 0.5f).coerceAtMost(24f)
-                            )
-                        }
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                val labels = listOf(strings.widthThin, strings.widthMedium, strings.widthThick)
                 penConfig.widthPresetsDp.forEachIndexed { index, widthVal ->
                     val isSelected = index == penConfig.selectedWidthIndex
-                    val dotSize = (6f + (widthVal / 24f) * 16f).dp
+                    val dotSize = (5f + (widthVal / 24f) * 10f).dp
                     TapOptionButton(
                         selected = isSelected,
                         highContrast = eInkStyle.highContrast,
@@ -271,7 +210,7 @@ fun PenConfigPopover(
                         onClick = { onSelectWidthSlot(index) },
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
+                            .height(30.dp)
                     ) {
                         Box(
                             modifier = Modifier
@@ -282,30 +221,42 @@ fun PenConfigPopover(
                                     else Color(selectedColorArgb)
                                 )
                         )
-                        Spacer(modifier = Modifier.size(6.dp))
-                        Column {
-                            Text(
-                                text = labels.getOrElse(index) { "N${index + 1}" },
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "${(widthVal * 10).roundToInt() / 10f}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isSelected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "${(widthVal * 10).roundToInt() / 10f}",
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                        )
                     }
                 }
+                StepButton(
+                    icon = Icons.Rounded.Remove,
+                    contentDescription = "Reducir grosor",
+                    highContrast = eInkStyle.highContrast,
+                    testTag = "pen_width_minus",
+                    onClick = {
+                        onUpdateWidthSlot(penConfig.selectedWidthIndex, (selectedWidth - 0.5f).coerceAtLeast(1f))
+                    }
+                )
+                StepButton(
+                    icon = Icons.Rounded.Add,
+                    contentDescription = "Aumentar grosor",
+                    highContrast = eInkStyle.highContrast,
+                    testTag = "pen_width_plus",
+                    onClick = {
+                        onUpdateWidthSlot(penConfig.selectedWidthIndex, (selectedWidth + 0.5f).coerceAtMost(24f))
+                    }
+                )
             }
 
-            // Quick tap thickness presets (zero slider dragging on E-Ink!)
+            // Quick tap thickness micro chips
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 listOf(1.5f, 3.0f, 5.0f, 8.0f, 12.0f, 18.0f).forEach { preset ->
-                    val active = kotlin.math.abs(selectedWidth - preset) < 0.25f
+                    val active = abs(selectedWidth - preset) < 0.25f
                     TapOptionButton(
                         selected = active,
                         highContrast = eInkStyle.highContrast,
@@ -313,7 +264,7 @@ fun PenConfigPopover(
                         onClick = { onUpdateWidthSlot(penConfig.selectedWidthIndex, preset) },
                         modifier = Modifier
                             .weight(1f)
-                            .height(32.dp)
+                            .height(24.dp)
                     ) {
                         Text(
                             text = if (preset % 1f == 0f) "${preset.toInt()}" else "$preset",
@@ -324,82 +275,30 @@ fun PenConfigPopover(
                 }
             }
 
-            // Independent Smoothing (0-100%), Stabilization (0-100%), Pressure + Live Test Scratchpad
-            val activePenTuning = penConfig.activePenTuning()
-            StrokeDynamicsAndScratchpadSection(
-                smoothingPercent = activePenTuning.smoothingPercent,
-                stabilizationPercent = activePenTuning.stabilizationPercent,
-                usePressure = pressureSensitivity,
-                showPressureToggle = true,
-                onUpdateSmoothing = onUpdateSmoothing,
-                onUpdateStabilization = onUpdateStabilization,
-                onTogglePressure = onTogglePressureSensitivity,
-                previewColorArgb = selectedColorArgb,
-                previewWidthDp = selectedWidth,
-                previewPenStyle = penConfig.penStyle,
-                previewNibAngleDeg = penConfig.nibAngleDeg,
-                previewOpacity = 1f,
-                previewIsHighlighter = false,
-                previewHighlighterTip = HighlighterTip.ROUND,
-                previewBrushStyle = null,
-                testTagPrefix = "pen"
-            )
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
 
-            HorizontalDivider(thickness = borderWidth, color = MaterialTheme.colorScheme.outline)
-
-            // Section 2: 5-Color Customizable Palette (1-tap Kaleido 3 grid, NO sliders!)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = strings.paletteTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                TextButton(
-                    onClick = { showColorCustomizer = !showColorCustomizer },
-                    modifier = Modifier.testTag("customize_color_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Edit,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.size(4.dp))
-                    Text(
-                        text = if (showColorCustomizer) strings.closePalette else strings.changeColor,
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                }
-            }
-
+            // Row 3: Compact 1-line Color Swatches + Spectrum toggle button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 penConfig.paletteColorsArgb.forEachIndexed { index, argb ->
-                    val isSelected = index == penConfig.selectedColorIndex
-                    val swatchColor = Color(argb)
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .border(
-                                width = if (isSelected) 3.dp else 1.dp,
-                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                shape = CircleShape
-                            )
-                            .padding(if (isSelected) 4.dp else 2.dp)
-                            .clip(CircleShape)
-                            .background(swatchColor)
-                            .clickable { onSelectColorSlot(index) }
-                            .testTag("palette_color_$index")
+                    CompactColorDot(
+                        argb = argb,
+                        selected = index == penConfig.selectedColorIndex,
+                        testTag = "palette_color_$index",
+                        onClick = { onSelectColorSlot(index) }
                     )
                 }
+                CompactIconChip(
+                    icon = Icons.Rounded.Palette,
+                    active = showColorCustomizer,
+                    highContrast = eInkStyle.highContrast,
+                    contentDescription = if (showColorCustomizer) strings.closePalette else strings.changeColor,
+                    testTag = "customize_color_button",
+                    onClick = { showColorCustomizer = !showColorCustomizer }
+                )
             }
 
             if (showColorCustomizer) {
@@ -409,6 +308,81 @@ fun PenConfigPopover(
                         onUpdateColorSlot(penConfig.selectedColorIndex, newArgb)
                     },
                     onResetAll = onResetPalette
+                )
+            }
+
+            // Row 4: Collapsible Fine-Tuning & Scratchpad bar (keeps popover compact by default!)
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(28.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .clickable { showFineTuning = !showFineTuning }
+                    .testTag("pen_fine_tuning_toggle"),
+                shape = RoundedCornerShape(7.dp),
+                color = if (showFineTuning) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                tonalElevation = 0.dp
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = null,
+                            modifier = Modifier.size(13.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        val summary = if (strings.isEnglish) {
+                            "Smooth ${activePenTuning.smoothingPercent}% · Stab ${activePenTuning.stabilizationPercent}% · Test"
+                        } else {
+                            "Suav. ${activePenTuning.smoothingPercent}% · Estab. ${activePenTuning.stabilizationPercent}% · Prueba"
+                        }
+                        Text(
+                            text = summary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = if (showFineTuning) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (showFineTuning) {
+                StrokeDynamicsAndScratchpadSection(
+                    smoothingPercent = activePenTuning.smoothingPercent,
+                    stabilizationPercent = activePenTuning.stabilizationPercent,
+                    usePressure = pressureSensitivity,
+                    showPressureToggle = true,
+                    onUpdateSmoothing = onUpdateSmoothing,
+                    onUpdateStabilization = onUpdateStabilization,
+                    onTogglePressure = onTogglePressureSensitivity,
+                    previewColorArgb = selectedColorArgb,
+                    previewWidthDp = selectedWidth,
+                    previewPenStyle = penConfig.penStyle,
+                    previewNibAngleDeg = penConfig.nibAngleDeg,
+                    previewOpacity = 1f,
+                    previewIsHighlighter = false,
+                    previewHighlighterTip = HighlighterTip.ROUND,
+                    previewBrushStyle = null,
+                    previewBrushSnapshot = null,
+                    testTagPrefix = "pen"
                 )
             }
         }
@@ -426,15 +400,15 @@ fun HighlighterConfigPopover(
 ) {
     val eInkStyle = LocalEInkStyle.current
     val strings = LocalStrings.current
-    val borderWidth = if (eInkStyle.highContrast) 2.dp else 1.dp
+    val borderWidth = if (eInkStyle.highContrast) 1.8.dp else 1.dp
     var showColorSpectrum by remember { mutableStateOf(false) }
 
     Surface(
         modifier = modifier
-            .widthIn(max = 400.dp)
+            .widthIn(max = 296.dp)
             .fillMaxWidth()
             .testTag("highlighter_config_popover"),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(11.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(borderWidth, MaterialTheme.colorScheme.outline),
         tonalElevation = 0.dp,
@@ -443,24 +417,13 @@ fun HighlighterConfigPopover(
         Column(
             modifier = Modifier
                 .verticalScroll(rememberScrollState())
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(9.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text(
-                text = strings.highlighterTitle,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-
-            // Tip shape: Round vs Rectangular (chisel-square)
-            Text(
-                text = strings.tipShape,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            // Row 1: Tip shape (Round vs Rectangular)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 HighlighterTip.entries.forEach { tip ->
                     val selected = penConfig.highlighterTip == tip
@@ -471,77 +434,50 @@ fun HighlighterConfigPopover(
                         onClick = { onSelectTip(tip) },
                         modifier = Modifier
                             .weight(1f)
-                            .height(38.dp)
+                            .height(28.dp)
                     ) {
                         val indicatorShape = if (tip == HighlighterTip.ROUND) CircleShape else RoundedCornerShape(2.dp)
                         Box(
                             modifier = Modifier
-                                .size(width = if (tip == HighlighterTip.ROUND) 12.dp else 14.dp, height = 12.dp)
+                                .size(width = if (tip == HighlighterTip.ROUND) 10.dp else 12.dp, height = 10.dp)
                                 .clip(indicatorShape)
                                 .background(
                                     if (selected) MaterialTheme.colorScheme.onPrimary
                                     else MaterialTheme.colorScheme.onSurface
                                 )
                         )
-                        Spacer(modifier = Modifier.size(6.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
                         Text(
                             text = strings.highlighterTipLabel(tip),
-                            style = MaterialTheme.typography.labelLarge,
+                            style = MaterialTheme.typography.labelSmall,
                             color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
             }
 
+            // Row 2: Compact 1-line colors + spectrum toggle
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = strings.colorLabel,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                TextButton(
-                    onClick = { showColorSpectrum = !showColorSpectrum },
-                    modifier = Modifier.testTag("highlighter_customize_color_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Edit,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.size(4.dp))
-                    Text(
-                        text = if (showColorSpectrum) strings.closePalette else strings.moreColors,
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
                 PenConfig.DEFAULT_HIGHLIGHTER_PALETTE.forEachIndexed { idx, argb ->
-                    val selected = penConfig.highlighterColorArgb == argb
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .border(
-                                width = if (selected) 3.dp else 1.dp,
-                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                shape = CircleShape
-                            )
-                            .padding(if (selected) 4.dp else 2.dp)
-                            .clip(CircleShape)
-                            .background(Color(argb))
-                            .clickable { onSelectColor(argb) }
-                            .testTag("highlighter_color_$idx")
+                    CompactColorDot(
+                        argb = argb,
+                        selected = penConfig.highlighterColorArgb == argb,
+                        testTag = "highlighter_color_$idx",
+                        onClick = { onSelectColor(argb) }
                     )
                 }
+                CompactIconChip(
+                    icon = Icons.Rounded.Palette,
+                    active = showColorSpectrum,
+                    highContrast = eInkStyle.highContrast,
+                    contentDescription = if (showColorSpectrum) strings.closePalette else strings.moreColors,
+                    testTag = "highlighter_customize_color_button",
+                    onClick = { showColorSpectrum = !showColorSpectrum }
+                )
             }
 
             if (showColorSpectrum) {
@@ -552,37 +488,14 @@ fun HighlighterConfigPopover(
                 )
             }
 
+            // Row 3: Compact thickness presets + stepper
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Grosor: ${penConfig.highlighterWidthDp.roundToInt()} dp",
-                    style = MaterialTheme.typography.labelLarge
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StepButton(
-                        icon = Icons.Rounded.Remove,
-                        contentDescription = "Reducir grosor resaltador",
-                        highContrast = eInkStyle.highContrast,
-                        onClick = { onUpdateWidth((penConfig.highlighterWidthDp - 2f).coerceAtLeast(6f)) }
-                    )
-                    StepButton(
-                        icon = Icons.Rounded.Add,
-                        contentDescription = "Aumentar grosor resaltador",
-                        highContrast = eInkStyle.highContrast,
-                        onClick = { onUpdateWidth((penConfig.highlighterWidthDp + 2f).coerceAtMost(40f)) }
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
                 listOf(10f, 16f, 24f, 32f).forEach { w ->
-                    val active = kotlin.math.abs(penConfig.highlighterWidthDp - w) < 1.5f
+                    val active = abs(penConfig.highlighterWidthDp - w) < 1.5f
                     TapOptionButton(
                         selected = active,
                         highContrast = eInkStyle.highContrast,
@@ -590,28 +503,36 @@ fun HighlighterConfigPopover(
                         onClick = { onUpdateWidth(w) },
                         modifier = Modifier
                             .weight(1f)
-                            .height(34.dp)
+                            .height(26.dp)
                     ) {
                         Text(
-                            text = "${w.toInt()} dp",
+                            text = "${w.toInt()}",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
+                StepButton(
+                    icon = Icons.Rounded.Remove,
+                    contentDescription = "Reducir grosor resaltador",
+                    highContrast = eInkStyle.highContrast,
+                    onClick = { onUpdateWidth((penConfig.highlighterWidthDp - 2f).coerceAtLeast(6f)) }
+                )
+                StepButton(
+                    icon = Icons.Rounded.Add,
+                    contentDescription = "Aumentar grosor resaltador",
+                    highContrast = eInkStyle.highContrast,
+                    onClick = { onUpdateWidth((penConfig.highlighterWidthDp + 2f).coerceAtMost(40f)) }
+                )
             }
 
-            Text(
-                text = "Opacidad",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            // Row 4: Compact opacity presets
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 listOf(0.22f to "Suave", 0.35f to "Media", 0.52f to "Intensa").forEach { (op, label) ->
-                    val active = kotlin.math.abs(penConfig.highlighterOpacity - op) < 0.05f
+                    val active = abs(penConfig.highlighterOpacity - op) < 0.05f
                     TapOptionButton(
                         selected = active,
                         highContrast = eInkStyle.highContrast,
@@ -619,7 +540,7 @@ fun HighlighterConfigPopover(
                         onClick = { onUpdateOpacity(op) },
                         modifier = Modifier
                             .weight(1f)
-                            .height(34.dp)
+                            .height(26.dp)
                     ) {
                         Text(
                             text = label,
@@ -634,32 +555,37 @@ fun HighlighterConfigPopover(
 }
 
 /**
- * Artistic Sketchbook Brush popover (Carboncillo, Acuarela, Pincel tinta, Pastel)
- * with tap-first thickness/opacity presets and the "Figura 1" spectrum color picker.
+ * Compact 3-tab Artistic Brush Studio popover supporting all 11 built-in brushes,
+ * custom presets (duplicate / delete / restore), full parameter tuning, and live scratchpad.
  */
 @Composable
 fun BrushConfigPopover(
     penConfig: PenConfig,
-    onSelectBrushStyle: (ArtisticBrushStyle) -> Unit,
+    onSelectBrushPreset: (String) -> Unit,
+    onUpdateActiveBrush: ((BrushDefinition) -> BrushDefinition) -> Unit,
+    onDuplicatePreset: () -> Unit,
+    onDeleteCustomPreset: (String) -> Unit,
+    onRestoreDefaults: () -> Unit,
     onSelectColor: (Long) -> Unit,
     onUpdateWidth: (Float) -> Unit,
     onUpdateOpacity: (Float) -> Unit,
-    onUpdateSmoothing: (Int) -> Unit = {},
-    onUpdateStabilization: (Int) -> Unit = {},
-    onTogglePressure: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val eInkStyle = LocalEInkStyle.current
     val strings = LocalStrings.current
-    val borderWidth = if (eInkStyle.highContrast) 2.dp else 1.dp
+    val borderWidth = if (eInkStyle.highContrast) 1.8.dp else 1.dp
+    var activeTab by remember { mutableIntStateOf(0) }
     var showColorSpectrum by remember { mutableStateOf(false) }
+
+    val activePreset = penConfig.activeBrushPreset()
+    val presets = penConfig.brushPresets
 
     Surface(
         modifier = modifier
-            .widthIn(max = 420.dp)
+            .widthIn(max = 336.dp)
             .fillMaxWidth()
             .testTag("brush_config_popover"),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(11.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(borderWidth, MaterialTheme.colorScheme.outline),
         tonalElevation = 0.dp,
@@ -668,204 +594,431 @@ fun BrushConfigPopover(
         Column(
             modifier = Modifier
                 .verticalScroll(rememberScrollState())
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(9.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text(
-                text = strings.artisticBrushesTitle,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-
-            // 2x2 grid of artistic brushes
-            ArtisticBrushStyle.entries.chunked(2).forEach { rowBrushes ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    rowBrushes.forEach { style ->
-                        val selected = penConfig.brushStyle == style
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onSelectBrushStyle(style) }
-                                .testTag("brush_style_${style.name.lowercase()}"),
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(
-                                if (eInkStyle.highContrast || selected) 1.8.dp else 1.dp,
-                                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                            ),
-                            tonalElevation = 0.dp
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                                Text(
-                                    text = strings.brushStyleLabel(style),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = strings.brushStyleDesc(style),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 2,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
+            // Compact 3-tab switcher: Pinceles | Ajustes | Prueba
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text(
-                    text = "Tamaño: ${penConfig.brushWidthDp.roundToInt()} dp",
-                    style = MaterialTheme.typography.labelLarge
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StepButton(
-                        icon = Icons.Rounded.Remove,
-                        contentDescription = "Reducir pincel",
-                        highContrast = eInkStyle.highContrast,
-                        onClick = { onUpdateWidth((penConfig.brushWidthDp - 2f).coerceAtLeast(3f)) }
-                    )
-                    StepButton(
-                        icon = Icons.Rounded.Add,
-                        contentDescription = "Aumentar pincel",
-                        highContrast = eInkStyle.highContrast,
-                        onClick = { onUpdateWidth((penConfig.brushWidthDp + 2f).coerceAtMost(44f)) }
-                    )
+                val tabs = if (strings.isEnglish) {
+                    listOf("Brushes (${presets.size})", "Tune", "Test")
+                } else {
+                    listOf("Pinceles (${presets.size})", "Ajustes", "Prueba")
                 }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                listOf(6f, 12f, 20f, 32f).forEach { w ->
-                    val active = kotlin.math.abs(penConfig.brushWidthDp - w) < 1.5f
+                tabs.forEachIndexed { idx, label ->
+                    val selected = activeTab == idx
                     TapOptionButton(
-                        selected = active,
+                        selected = selected,
                         highContrast = eInkStyle.highContrast,
-                        testTag = "brush_width_${w.toInt()}",
-                        onClick = { onUpdateWidth(w) },
+                        testTag = "brush_tab_$idx",
+                        onClick = { activeTab = idx },
                         modifier = Modifier
                             .weight(1f)
-                            .height(34.dp)
-                    ) {
-                        Text(
-                            text = "${w.toInt()} dp",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                listOf(0.40f to "Suave", 0.72f to "Media", 0.95f to "Fuerte").forEach { (op, label) ->
-                    val active = kotlin.math.abs(penConfig.brushOpacity - op) < 0.08f
-                    TapOptionButton(
-                        selected = active,
-                        highContrast = eInkStyle.highContrast,
-                        testTag = "brush_op_${(op * 100).toInt()}",
-                        onClick = { onUpdateOpacity(op) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(34.dp)
+                            .height(27.dp)
                     ) {
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                            maxLines = 1,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Color del pincel",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                TextButton(
-                    onClick = { showColorSpectrum = !showColorSpectrum },
-                    modifier = Modifier.testTag("brush_customize_color_button")
-                ) {
-                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.size(4.dp))
+            when (activeTab) {
+                0 -> {
+                    // Tab 0: Compact 3-column grid of all 11 brushes + custom presets
+                    presets.chunked(3).forEach { rowPresets ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            rowPresets.forEach { preset ->
+                                val selected = preset.id == activePreset.id
+                                val legacyTag = if (preset.isBuiltIn) {
+                                    preset.kind.toLegacyArtisticStyle()?.let { "brush_style_${it.name.lowercase()}" }
+                                } else null
+                                val tag = legacyTag ?: "brush_preset_${preset.id}"
+                                val chipLabel = if (preset.isBuiltIn) {
+                                    if (strings.isEnglish) preset.kind.shortLabelEn else preset.kind.shortLabelEs
+                                } else {
+                                    preset.name
+                                }
+                                TapOptionButton(
+                                    selected = selected,
+                                    highContrast = eInkStyle.highContrast,
+                                    testTag = tag,
+                                    onClick = { onSelectBrushPreset(preset.id) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(28.dp)
+                                ) {
+                                    Text(
+                                        text = chipLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                            repeat(3 - rowPresets.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+
+                    // Active brush 1-line description
                     Text(
-                        text = if (showColorSpectrum) "Cerrar paleta" else "Más colores",
-                        style = MaterialTheme.typography.labelLarge
+                        text = if (strings.isEnglish) activePreset.kind.descriptionEn else activePreset.kind.descriptionEs,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                }
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                listOf(0xFF1F2937L, 0xFF78350FL, 0xFF0E7490L, 0xFF15803DL, 0xFFBE123CL).forEachIndexed { idx, argb ->
-                    val selected = penConfig.brushColorArgb == argb
-                    Box(
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .border(
-                                width = if (selected) 3.dp else 1.dp,
-                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                shape = CircleShape
+                    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+
+                    // Compact 1-row Size presets + stepper
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${penConfig.brushWidthDp.roundToInt()}dp",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        listOf(4f, 10f, 18f, 30f).forEach { w ->
+                            val active = abs(penConfig.brushWidthDp - w) < 1.5f
+                            TapOptionButton(
+                                selected = active,
+                                highContrast = eInkStyle.highContrast,
+                                testTag = "brush_width_${w.toInt()}",
+                                onClick = { onUpdateWidth(w) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(25.dp)
+                            ) {
+                                Text(
+                                    text = "${w.toInt()}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                        StepButton(
+                            icon = Icons.Rounded.Remove,
+                            contentDescription = "Reducir pincel",
+                            highContrast = eInkStyle.highContrast,
+                            onClick = { onUpdateWidth((penConfig.brushWidthDp - 2f).coerceAtLeast(1.5f)) }
+                        )
+                        StepButton(
+                            icon = Icons.Rounded.Add,
+                            contentDescription = "Aumentar pincel",
+                            highContrast = eInkStyle.highContrast,
+                            onClick = { onUpdateWidth((penConfig.brushWidthDp + 2f).coerceAtMost(52f)) }
+                        )
+                    }
+
+                    // Compact 1-row Opacity presets
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf(0.40f to "40%", 0.72f to "72%", 0.95f to "95%").forEach { (op, label) ->
+                            val active = abs(penConfig.brushOpacity - op) < 0.08f
+                            TapOptionButton(
+                                selected = active,
+                                highContrast = eInkStyle.highContrast,
+                                testTag = "brush_op_${(op * 100).toInt()}",
+                                onClick = { onUpdateOpacity(op) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(25.dp)
+                            ) {
+                                Text(
+                                    text = if (strings.isEnglish) "Opacity $label" else "Opacidad $label",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+
+                    // Compact 1-row Colors + Spectrum toggle
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf(0xFF1F2937L, 0xFF78350FL, 0xFF0E7490L, 0xFF15803DL, 0xFFBE123CL).forEachIndexed { idx, argb ->
+                            CompactColorDot(
+                                argb = argb,
+                                selected = penConfig.brushColorArgb == argb,
+                                testTag = "brush_color_$idx",
+                                onClick = { onSelectColor(argb) }
                             )
-                            .padding(if (selected) 4.dp else 2.dp)
-                            .clip(CircleShape)
-                            .background(Color(argb))
-                            .clickable { onSelectColor(argb) }
-                            .testTag("brush_color_$idx")
+                        }
+                        CompactIconChip(
+                            icon = Icons.Rounded.Palette,
+                            active = showColorSpectrum,
+                            highContrast = eInkStyle.highContrast,
+                            contentDescription = if (showColorSpectrum) "Cerrar paleta" else "Más colores",
+                            testTag = "brush_customize_color_button",
+                            onClick = { showColorSpectrum = !showColorSpectrum }
+                        )
+                    }
+
+                    if (showColorSpectrum) {
+                        Figura1SpectrumColorPicker(
+                            currentColorArgb = penConfig.brushColorArgb,
+                            onColorSelected = onSelectColor,
+                            onResetAll = { onSelectColor(0xFF1F2937L) }
+                        )
+                    }
+                }
+
+                1 -> {
+                    // Tab 1: Presets actions (Duplicate / Restore / Delete custom) + Full brush parameters
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        TapOptionButton(
+                            selected = false,
+                            highContrast = eInkStyle.highContrast,
+                            testTag = "brush_duplicate_preset",
+                            onClick = onDuplicatePreset,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(26.dp)
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(13.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = if (strings.isEnglish) "Duplicate" else "Duplicar",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                        TapOptionButton(
+                            selected = false,
+                            highContrast = eInkStyle.highContrast,
+                            testTag = "brush_restore_defaults",
+                            onClick = onRestoreDefaults,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(26.dp)
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(13.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = if (strings.isEnglish) "Restore" else "Restaurar",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                        if (!activePreset.isBuiltIn) {
+                            TapOptionButton(
+                                selected = false,
+                                highContrast = eInkStyle.highContrast,
+                                testTag = "brush_delete_preset",
+                                onClick = { onDeleteCustomPreset(activePreset.id) },
+                                modifier = Modifier
+                                    .width(34.dp)
+                                    .height(26.dp)
+                            ) {
+                                Icon(Icons.Rounded.Delete, contentDescription = "Eliminar preset", modifier = Modifier.size(14.dp))
+                            }
+                        }
+                    }
+
+                    // Texture selector (2 compact rows of 3)
+                    Text(
+                        text = if (strings.isEnglish) "Texture" else "Textura",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    BrushTextureType.entries.chunked(3).forEach { rowTex ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            rowTex.forEach { tex ->
+                                val selected = activePreset.texture == tex
+                                TapOptionButton(
+                                    selected = selected,
+                                    highContrast = eInkStyle.highContrast,
+                                    testTag = "brush_tex_${tex.name.lowercase()}",
+                                    onClick = {
+                                        onUpdateActiveBrush {
+                                            it.copy(
+                                                texture = tex,
+                                                textureStrength = if (tex == BrushTextureType.NONE) 0f else it.textureStrength.coerceAtLeast(0.65f)
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(24.dp)
+                                ) {
+                                    Text(
+                                        text = if (strings.isEnglish) tex.labelEn else tex.labelEs,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Hardness + Flow compact rows
+                    CompactRatioChipsRow(
+                        label = if (strings.isEnglish) "Hardness" else "Dureza",
+                        value = activePreset.hardness,
+                        options = listOf(0.25f to "25%", 0.50f to "50%", 0.75f to "75%", 0.96f to "100%"),
+                        highContrast = eInkStyle.highContrast,
+                        testTagPrefix = "brush_hardness",
+                        onSelect = { v -> onUpdateActiveBrush { it.copy(hardness = v) } }
+                    )
+
+                    CompactRatioChipsRow(
+                        label = if (strings.isEnglish) "Velocity" else "Velocidad",
+                        value = activePreset.velocitySensitivity,
+                        options = listOf(0f to "OFF", 0.25f to "25%", 0.50f to "50%", 0.85f to "85%"),
+                        highContrast = eInkStyle.highContrast,
+                        testTagPrefix = "brush_velocity",
+                        onSelect = { v -> onUpdateActiveBrush { it.copy(velocitySensitivity = v) } }
+                    )
+
+                    CompactRatioChipsRow(
+                        label = if (strings.isEnglish) "Tilt" else "Inclinación",
+                        value = activePreset.tiltSensitivity,
+                        options = listOf(0f to "OFF", 0.35f to "35%", 0.70f to "70%", 1.0f to "100%"),
+                        highContrast = eInkStyle.highContrast,
+                        testTagPrefix = "brush_tilt",
+                        onSelect = { v -> onUpdateActiveBrush { it.copy(tiltSensitivity = v) } }
+                    )
+
+                    if (activePreset.kind == BrushKind.CALLIGRAPHY_PEN || activePreset.kind == BrushKind.FOUNTAIN_PEN || activePreset.nibAspectRatio < 0.95f) {
+                        CompactRatioChipsRow(
+                            label = if (strings.isEnglish) "Angle" else "Ángulo",
+                            value = activePreset.nibAngleDeg / 90f,
+                            options = listOf(0f to "0°", 30f / 90f to "30°", 45f / 90f to "45°", 65f / 90f to "65°"),
+                            highContrast = eInkStyle.highContrast,
+                            testTagPrefix = "brush_angle",
+                            onSelect = { v -> onUpdateActiveBrush { it.copy(nibAngleDeg = (v * 90f).roundToInt().toFloat()) } }
+                        )
+                    }
+
+                    // Independent Smoothing (0-100%) & Stabilization (0-100%)
+                    PercentTuningRow(
+                        title = if (strings.isEnglish) "Smoothing" else "Suavizado",
+                        percent = activePreset.smoothingPercent,
+                        highContrast = eInkStyle.highContrast,
+                        testTagPrefix = "brush_smoothing",
+                        onChange = { pct -> onUpdateActiveBrush { it.copy(smoothingPercent = pct) } }
+                    )
+                    PercentTuningRow(
+                        title = if (strings.isEnglish) "Stabilization" else "Estabilización",
+                        percent = activePreset.stabilizationPercent,
+                        highContrast = eInkStyle.highContrast,
+                        testTagPrefix = "brush_stabilization",
+                        onChange = { pct -> onUpdateActiveBrush { it.copy(stabilizationPercent = pct) } }
+                    )
+
+                    // Pressure toggle
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onUpdateActiveBrush { it.copy(pressureSensitivity = !it.pressureSensitivity) } },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = strings.pressureSensitivity,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Switch(
+                            checked = activePreset.pressureSensitivity,
+                            onCheckedChange = { on -> onUpdateActiveBrush { it.copy(pressureSensitivity = on) } },
+                            modifier = Modifier.testTag("brush_pressure_switch")
+                        )
+                    }
+                }
+
+                else -> {
+                    // Tab 2: Live interactive scratchpad using the exact 11-brush engine
+                    var clearCounter by remember { mutableIntStateOf(0) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${activePreset.name} · ${penConfig.brushWidthDp.roundToInt()}dp",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        TapOptionButton(
+                            selected = false,
+                            highContrast = eInkStyle.highContrast,
+                            testTag = "brush_scratchpad_clear",
+                            onClick = { clearCounter++ },
+                            modifier = Modifier.height(25.dp)
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(13.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = if (strings.isEnglish) "Clear" else "Limpiar",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(132.dp)
+                            .testTag("brush_test_scratchpad"),
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color.White,
+                        border = BorderStroke(if (eInkStyle.highContrast) 1.5.dp else 1.dp, MaterialTheme.colorScheme.outline),
+                        tonalElevation = 0.dp
+                    ) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxWidth(),
+                            factory = { ctx -> BrushTestScratchpadView(ctx) },
+                            update = { pad ->
+                                pad.updateConfig(
+                                    colorArgb = penConfig.brushColorArgb,
+                                    widthDp = penConfig.brushWidthDp,
+                                    penStyle = PenStyle.PEN,
+                                    nibAngleDeg = activePreset.nibAngleDeg,
+                                    opacity = penConfig.brushOpacity,
+                                    isHighlighter = activePreset.kind == BrushKind.HIGHLIGHTER,
+                                    highlighterTip = HighlighterTip.ROUND,
+                                    brushStyle = activePreset.kind.toLegacyArtisticStyle(),
+                                    brushSnapshot = activePreset.copy(
+                                        colorArgb = penConfig.brushColorArgb,
+                                        baseSizeDp = penConfig.brushWidthDp,
+                                        opacity = penConfig.brushOpacity
+                                    ),
+                                    usePressure = activePreset.pressureSensitivity,
+                                    smoothingPercent = activePreset.smoothingPercent,
+                                    stabilizationPercent = activePreset.stabilizationPercent,
+                                    clearSignal = clearCounter
+                                )
+                            }
+                        )
+                    }
                 }
             }
-
-            if (showColorSpectrum) {
-                Figura1SpectrumColorPicker(
-                    currentColorArgb = penConfig.brushColorArgb,
-                    onColorSelected = onSelectColor,
-                    onResetAll = { onSelectColor(0xFF1F2937L) }
-                )
-            }
-
-            HorizontalDivider(thickness = borderWidth, color = MaterialTheme.colorScheme.outline)
-
-            val activeBrushTuning = penConfig.activeBrushTuning()
-            StrokeDynamicsAndScratchpadSection(
-                smoothingPercent = activeBrushTuning.smoothingPercent,
-                stabilizationPercent = activeBrushTuning.stabilizationPercent,
-                usePressure = activeBrushTuning.usePressure,
-                showPressureToggle = true,
-                onUpdateSmoothing = onUpdateSmoothing,
-                onUpdateStabilization = onUpdateStabilization,
-                onTogglePressure = onTogglePressure,
-                previewColorArgb = penConfig.brushColorArgb,
-                previewWidthDp = penConfig.brushWidthDp,
-                previewPenStyle = PenStyle.PEN,
-                previewNibAngleDeg = penConfig.nibAngleDeg,
-                previewOpacity = penConfig.brushOpacity,
-                previewIsHighlighter = false,
-                previewHighlighterTip = HighlighterTip.ROUND,
-                previewBrushStyle = penConfig.brushStyle,
-                testTagPrefix = "brush"
-            )
         }
     }
 }
@@ -878,53 +1031,49 @@ fun EraserConfigPopover(
 ) {
     val eInkStyle = LocalEInkStyle.current
     val strings = LocalStrings.current
-    val borderWidth = if (eInkStyle.highContrast) 2.dp else 1.dp
+    val borderWidth = if (eInkStyle.highContrast) 1.8.dp else 1.dp
 
     Surface(
         modifier = modifier
-            .widthIn(max = 320.dp)
+            .widthIn(max = 264.dp)
             .fillMaxWidth()
             .testTag("eraser_config_popover"),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(11.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(borderWidth, MaterialTheme.colorScheme.outline),
         tonalElevation = 0.dp,
         shadowElevation = 0.dp
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.padding(9.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Text(
-                text = strings.eraserModeTitle,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
             EraserMode.entries.forEach { mode ->
                 val selected = mode == currentMode
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable { onSelectMode(mode) }
                         .testTag("eraser_mode_${mode.name.lowercase()}"),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(8.dp),
                     color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
                     border = BorderStroke(
-                        width = if (eInkStyle.highContrast || selected) 1.8.dp else 1.dp,
+                        width = if (eInkStyle.highContrast || selected) 1.5.dp else 1.dp,
                         color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
                     ),
                     tonalElevation = 0.dp
                 ) {
-                    Column(modifier = Modifier.padding(10.dp)) {
+                    Column(modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)) {
                         Text(
                             text = strings.eraserModeLabel(mode),
-                            style = MaterialTheme.typography.labelLarge,
+                            style = MaterialTheme.typography.labelMedium,
                             color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                         )
                         Text(
                             text = strings.eraserModeDesc(mode),
                             style = MaterialTheme.typography.labelSmall,
+                            maxLines = 2,
                             color = if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -934,10 +1083,112 @@ fun EraserConfigPopover(
     }
 }
 
+@Composable
+private fun CompactColorDot(
+    argb: Long,
+    selected: Boolean,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(28.dp)
+            .clip(CircleShape)
+            .border(
+                width = if (selected) 2.2.dp else 1.dp,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                shape = CircleShape
+            )
+            .padding(if (selected) 3.dp else 1.5.dp)
+            .clip(CircleShape)
+            .background(Color(argb))
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    )
+}
+
+@Composable
+private fun CompactIconChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    active: Boolean,
+    highContrast: Boolean,
+    contentDescription: String,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(7.dp)
+    Surface(
+        modifier = Modifier
+            .size(28.dp)
+            .clip(shape)
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+        shape = shape,
+        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = if (highContrast || active) 1.5.dp else 1.dp,
+            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+        ),
+        tonalElevation = 0.dp
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactRatioChipsRow(
+    label: String,
+    value: Float,
+    options: List<Pair<Float, String>>,
+    highContrast: Boolean,
+    testTagPrefix: String,
+    onSelect: (Float) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(62.dp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        options.forEachIndexed { idx, (optVal, optLabel) ->
+            val active = abs(value - optVal) < 0.12f
+            TapOptionButton(
+                selected = active,
+                highContrast = highContrast,
+                testTag = "${testTagPrefix}_$idx",
+                onClick = { onSelect(optVal) },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(24.dp)
+            ) {
+                Text(
+                    text = optLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+    }
+}
+
 /**
- * "Figura 1" two-step E-Ink & OLED spectrum color picker:
- * 1. Top contiguous hue bar: tap a color family (Grises, Rojo, Naranja, Amarillo, Verde, Cian/Turquesa, Azul, Morado, Rosa).
- * 2. Bottom 2D shade grid: displays light/pastel, vivid/Kaleido-friendly, and dark tones for the chosen family.
+ * Compact "Figura 1" two-step E-Ink & OLED spectrum color picker:
+ * Tightened height so picking shades never takes over the canvas.
  */
 @Composable
 private fun Figura1SpectrumColorPicker(
@@ -956,12 +1207,11 @@ private fun Figura1SpectrumColorPicker(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
-            .padding(10.dp)
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp))
+            .padding(6.dp)
             .testTag("tap_color_grid"),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        // Header: Selected color preview + family name + hex + reset
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -969,36 +1219,42 @@ private fun Figura1SpectrumColorPicker(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(22.dp)
-                        .clip(RoundedCornerShape(5.dp))
+                        .size(16.dp)
+                        .clip(RoundedCornerShape(4.dp))
                         .background(Color(currentColorArgb))
-                        .border(1.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(5.dp))
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(4.dp))
                 )
                 val hex = String.format("#%06X", (currentColorArgb.toInt() and 0xFFFFFF))
                 Text(
-                    text = "${activeFamily.label} ($hex)",
-                    style = MaterialTheme.typography.labelMedium,
+                    text = "${activeFamily.label} $hex",
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
-            TextButton(onClick = onResetAll) {
-                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
-                Spacer(modifier = Modifier.size(4.dp))
-                Text("Restaurar", style = MaterialTheme.typography.labelMedium)
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .clickable(onClick = onResetAll)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.primary)
+                Text("Reset", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
             }
         }
 
-        // Step 1: Contiguous horizontal hue bar ("Figura 1")
+        // Step 1: Compact contiguous hue bar ("Figura 1")
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(36.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .border(1.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp))
+                .height(22.dp)
+                .clip(RoundedCornerShape(5.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(5.dp))
                 .testTag("figura1_hue_bar"),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1007,14 +1263,14 @@ private fun Figura1SpectrumColorPicker(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(36.dp)
+                        .height(22.dp)
                         .background(Color(family.barColorArgb))
                         .then(
                             if (isFamilySelected) {
                                 Modifier
-                                    .border(3.dp, Color.White)
-                                    .padding(2.dp)
-                                    .border(2.dp, Color.Black)
+                                    .border(2.dp, Color.White)
+                                    .padding(1.dp)
+                                    .border(1.5.dp, Color.Black)
                             } else {
                                 Modifier
                             }
@@ -1025,32 +1281,32 @@ private fun Figura1SpectrumColorPicker(
             }
         }
 
-        // Step 2: 2D spectrum grid of tones & saturation for the selected family
+        // Step 2: Compact 2D spectrum grid
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("spectrum_shade_grid"),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             activeFamily.spectrumGrid.chunked(6).forEachIndexed { rowIdx, rowColors ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     rowColors.forEachIndexed { colIdx, swatch ->
                         val active = swatch == currentColorArgb
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(34.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .border(
-                                    width = if (active) 3.dp else 1.dp,
-                                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                    shape = RoundedCornerShape(6.dp)
-                                )
-                                .padding(if (active) 2.dp else 1.dp)
+                                .height(22.dp)
                                 .clip(RoundedCornerShape(4.dp))
+                                .border(
+                                    width = if (active) 2.2.dp else 0.8.dp,
+                                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                    shape = RoundedCornerShape(4.dp)
+                                )
+                                .padding(if (active) 1.5.dp else 0.5.dp)
+                                .clip(RoundedCornerShape(3.dp))
                                 .background(Color(swatch))
                                 .clickable { onColorSelected(swatch) }
                                 .testTag("spectrum_shade_${activeFamily.id}_${rowIdx}_$colIdx")
@@ -1071,7 +1327,7 @@ private fun TapOptionButton(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
-    val shape = RoundedCornerShape(9.dp)
+    val shape = RoundedCornerShape(7.dp)
     Surface(
         modifier = modifier
             .clip(shape)
@@ -1080,14 +1336,14 @@ private fun TapOptionButton(
         shape = shape,
         color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
         border = BorderStroke(
-            width = if (highContrast || selected) 1.6.dp else 1.dp,
+            width = if (highContrast || selected) 1.4.dp else 1.dp,
             color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
         ),
         tonalElevation = 0.dp,
         shadowElevation = 0.dp
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 6.dp),
+            modifier = Modifier.padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
@@ -1104,16 +1360,16 @@ private fun StepButton(
     testTag: String = "",
     onClick: () -> Unit
 ) {
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(6.dp)
     Surface(
         modifier = Modifier
-            .size(34.dp)
+            .size(26.dp)
             .clip(shape)
             .clickable(onClick = onClick)
             .then(if (testTag.isNotEmpty()) Modifier.testTag(testTag) else Modifier),
         shape = shape,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(if (highContrast) 1.6.dp else 1.dp, MaterialTheme.colorScheme.outline),
+        border = BorderStroke(if (highContrast) 1.4.dp else 1.dp, MaterialTheme.colorScheme.outline),
         tonalElevation = 0.dp
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -1121,7 +1377,7 @@ private fun StepButton(
                 imageVector = icon,
                 contentDescription = contentDescription,
                 tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(15.dp)
             )
         }
     }
@@ -1144,14 +1400,14 @@ private fun StrokeDynamicsAndScratchpadSection(
     previewIsHighlighter: Boolean,
     previewHighlighterTip: HighlighterTip,
     previewBrushStyle: ArtisticBrushStyle?,
+    previewBrushSnapshot: BrushDefinition?,
     testTagPrefix: String
 ) {
     val eInkStyle = LocalEInkStyle.current
     val strings = LocalStrings.current
     var clearScratchpadCounter by remember { mutableIntStateOf(0) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        // 1. Smoothing (0-100%, 0% = raw polyline)
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         PercentTuningRow(
             title = if (strings.isEnglish) "Smoothing" else "Suavizado",
             percent = smoothingPercent,
@@ -1160,7 +1416,6 @@ private fun StrokeDynamicsAndScratchpadSection(
             onChange = onUpdateSmoothing
         )
 
-        // 2. Stabilization (0-100%, 0% = zero coordinate lag)
         PercentTuningRow(
             title = if (strings.isEnglish) "Stabilization" else "Estabilización",
             percent = stabilizationPercent,
@@ -1169,7 +1424,6 @@ private fun StrokeDynamicsAndScratchpadSection(
             onChange = onUpdateStabilization
         )
 
-        // 3. Independent Pressure Sensitivity toggle
         if (showPressureToggle) {
             Row(
                 modifier = Modifier
@@ -1180,7 +1434,7 @@ private fun StrokeDynamicsAndScratchpadSection(
             ) {
                 Text(
                     text = strings.pressureSensitivity,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Switch(
@@ -1194,26 +1448,30 @@ private fun StrokeDynamicsAndScratchpadSection(
             }
         }
 
-        // 4. Mini interactive test scratchpad
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (strings.isEnglish) "Test pad (write here)" else "Zona de prueba (escribe aquí)",
-                style = MaterialTheme.typography.labelLarge,
+                text = if (strings.isEnglish) "Test pad" else "Zona de prueba",
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            TextButton(
-                onClick = { clearScratchpadCounter++ },
-                modifier = Modifier.testTag("${testTagPrefix}_scratchpad_clear")
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .clickable { clearScratchpadCounter++ }
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                    .testTag("${testTagPrefix}_scratchpad_clear"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
-                Spacer(modifier = Modifier.size(4.dp))
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.primary)
                 Text(
                     text = if (strings.isEnglish) "Clear" else "Limpiar",
-                    style = MaterialTheme.typography.labelMedium
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
         }
@@ -1221,11 +1479,11 @@ private fun StrokeDynamicsAndScratchpadSection(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(112.dp)
+                .height(92.dp)
                 .testTag("${testTagPrefix}_test_scratchpad"),
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(8.dp),
             color = Color.White,
-            border = BorderStroke(if (eInkStyle.highContrast) 1.8.dp else 1.dp, MaterialTheme.colorScheme.outline),
+            border = BorderStroke(if (eInkStyle.highContrast) 1.5.dp else 1.dp, MaterialTheme.colorScheme.outline),
             tonalElevation = 0.dp
         ) {
             AndroidView(
@@ -1241,6 +1499,7 @@ private fun StrokeDynamicsAndScratchpadSection(
                         isHighlighter = previewIsHighlighter,
                         highlighterTip = previewHighlighterTip,
                         brushStyle = previewBrushStyle,
+                        brushSnapshot = previewBrushSnapshot,
                         usePressure = usePressure,
                         smoothingPercent = smoothingPercent,
                         stabilizationPercent = stabilizationPercent,
@@ -1260,18 +1519,18 @@ private fun PercentTuningRow(
     testTagPrefix: String,
     onChange: (Int) -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "$title: ${if (percent == 0) "OFF (0%)" else "$percent%"}",
-                style = MaterialTheme.typography.bodyMedium,
+                text = "$title: ${if (percent == 0) "OFF" else "$percent%"}",
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurface
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 StepButton(
                     icon = Icons.Rounded.Remove,
                     contentDescription = "Reducir $title",
@@ -1290,10 +1549,10 @@ private fun PercentTuningRow(
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             listOf(0 to "OFF", 15 to "15%", 35 to "35%", 65 to "65%", 100 to "100%").forEach { (preset, label) ->
-                val active = kotlin.math.abs(percent - preset) <= 4
+                val active = abs(percent - preset) <= 4
                 TapOptionButton(
                     selected = active,
                     highContrast = highContrast,
@@ -1301,7 +1560,7 @@ private fun PercentTuningRow(
                     onClick = { onChange(preset) },
                     modifier = Modifier
                         .weight(1f)
-                        .height(30.dp)
+                        .height(24.dp)
                 ) {
                     Text(
                         text = label,
@@ -1316,8 +1575,8 @@ private fun PercentTuningRow(
 
 /**
  * Lightweight interactive scratchpad hosted inside Pen / Brush popovers so the user can
- * immediately test smoothing, stabilization, pressure, and width using the exact same
- * [AdaptiveStrokeSmoother] and [InkStrokeRenderer] pipeline before applying to the main canvas.
+ * immediately test smoothing, stabilization, pressure, and any of the 11 artistic brushes
+ * using the exact same [AdaptiveStrokeSmoother] + [InkStrokeRenderer] pipeline.
  */
 private class BrushTestScratchpadView(context: Context) : View(context) {
     private val density = resources.displayMetrics.density
@@ -1335,8 +1594,9 @@ private class BrushTestScratchpadView(context: Context) : View(context) {
     private var isHighlighter: Boolean = false
     private var highlighterTip: HighlighterTip = HighlighterTip.ROUND
     private var brushStyle: ArtisticBrushStyle? = null
+    private var brushSnapshot: BrushDefinition? = null
     private var usePressure: Boolean = true
-    private var smoothingPercent: Int = 10
+    private var smoothingPercent: Int = 0
     private var stabilizationPercent: Int = 0
     private var lastClearSignal: Int = 0
 
@@ -1349,6 +1609,7 @@ private class BrushTestScratchpadView(context: Context) : View(context) {
         isHighlighter: Boolean,
         highlighterTip: HighlighterTip,
         brushStyle: ArtisticBrushStyle?,
+        brushSnapshot: BrushDefinition?,
         usePressure: Boolean,
         smoothingPercent: Int,
         stabilizationPercent: Int,
@@ -1362,6 +1623,7 @@ private class BrushTestScratchpadView(context: Context) : View(context) {
         this.isHighlighter = isHighlighter
         this.highlighterTip = highlighterTip
         this.brushStyle = brushStyle
+        this.brushSnapshot = brushSnapshot
         this.usePressure = usePressure
         this.smoothingPercent = smoothingPercent.coerceIn(0, 100)
         this.stabilizationPercent = stabilizationPercent.coerceIn(0, 100)
@@ -1383,7 +1645,11 @@ private class BrushTestScratchpadView(context: Context) : View(context) {
                 requestUnbufferedDispatch(event)
                 isDrawing = true
                 activePoints.clear()
-                val first = smoother.reset(event.x, event.y, event.pressure, event.eventTime, isStylus)
+                val first = smoother.reset(event.x, event.y, event.pressure, event.eventTime, isStylus).copy(
+                    tilt = event.getAxisValue(MotionEvent.AXIS_TILT),
+                    orientation = event.getAxisValue(MotionEvent.AXIS_ORIENTATION),
+                    timestampMs = event.eventTime
+                )
                 activePoints.add(first)
                 invalidate()
             }
@@ -1399,7 +1665,15 @@ private class BrushTestScratchpadView(context: Context) : View(context) {
                         density = density,
                         zoomScale = 1f,
                         stabilizationPercent = stabilizationPercent
-                    )?.let { activePoints.add(it.point) }
+                    )?.let {
+                        activePoints.add(
+                            it.point.copy(
+                                tilt = event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, 0, h),
+                                orientation = event.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, 0, h),
+                                timestampMs = event.getHistoricalEventTime(h)
+                            )
+                        )
+                    }
                 }
                 smoother.processSample(
                     rawWorldX = event.x,
@@ -1410,7 +1684,15 @@ private class BrushTestScratchpadView(context: Context) : View(context) {
                     density = density,
                     zoomScale = 1f,
                     stabilizationPercent = stabilizationPercent
-                )?.let { activePoints.add(it.point) }
+                )?.let {
+                    activePoints.add(
+                        it.point.copy(
+                            tilt = event.getAxisValue(MotionEvent.AXIS_TILT),
+                            orientation = event.getAxisValue(MotionEvent.AXIS_ORIENTATION),
+                            timestampMs = event.eventTime
+                        )
+                    )
+                }
                 invalidate()
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -1425,7 +1707,15 @@ private class BrushTestScratchpadView(context: Context) : View(context) {
                         zoomScale = 1f,
                         stabilizationPercent = stabilizationPercent,
                         forceInclude = true
-                    )?.let { activePoints.add(it.point) }
+                    )?.let {
+                        activePoints.add(
+                            it.point.copy(
+                                tilt = event.getAxisValue(MotionEvent.AXIS_TILT),
+                                orientation = event.getAxisValue(MotionEvent.AXIS_ORIENTATION),
+                                timestampMs = event.eventTime
+                            )
+                        )
+                    }
                     if (activePoints.isNotEmpty()) {
                         completedStrokes.add(buildCurrentStroke(activePoints.toList()))
                         if (completedStrokes.size > 24) completedStrokes.removeAt(0)
@@ -1450,7 +1740,9 @@ private class BrushTestScratchpadView(context: Context) : View(context) {
         isHighlighter = isHighlighter,
         highlighterTip = highlighterTip,
         brushStyle = brushStyle,
-        smoothingPercent = smoothingPercent
+        smoothingPercent = smoothingPercent,
+        brushSnapshot = brushSnapshot,
+        brushEngineVersion = brushSnapshot?.engineVersion ?: BrushDefinition.CURRENT_ENGINE_VERSION
     )
 
     override fun onDraw(canvas: Canvas) {

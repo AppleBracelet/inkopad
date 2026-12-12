@@ -2,6 +2,7 @@ package com.example.codec
 
 import android.graphics.Bitmap
 import com.example.model.ArtisticBrushStyle
+import com.example.model.BrushDefinition
 import com.example.model.CanvasLayer
 import com.example.model.DocumentPage
 import com.example.model.HighlighterTip
@@ -121,6 +122,11 @@ object PngVectorCodec {
             if (stroke.brushStyle != null) {
                 obj.put("brushStyle", stroke.brushStyle.name)
             }
+            if (stroke.brushSnapshot != null) {
+                obj.put("brushSnapshot", stroke.brushSnapshot.toJson())
+                obj.put("brushEngineVersion", stroke.brushEngineVersion)
+            }
+            obj.put("smoothingPercent", stroke.smoothingPercent)
             if (!stroke.layerId.isNullOrBlank()) {
                 obj.put("layerId", stroke.layerId)
             }
@@ -130,6 +136,11 @@ object PngVectorCodec {
                 pArr.put(Math.round(pt.x * 100.0) / 100.0)
                 pArr.put(Math.round(pt.y * 100.0) / 100.0)
                 pArr.put(Math.round(pt.pressure * 1000.0) / 1000.0)
+                if (pt.tilt != 0f || pt.orientation != 0f || pt.timestampMs != 0L) {
+                    pArr.put(Math.round(pt.tilt * 1000.0) / 1000.0)
+                    pArr.put(Math.round(pt.orientation * 1000.0) / 1000.0)
+                    pArr.put(pt.timestampMs)
+                }
                 pts.put(pArr)
             }
             obj.put("points", pts)
@@ -150,7 +161,10 @@ object PngVectorCodec {
                     StrokePoint(
                         x = pArr.getDouble(0).toFloat(),
                         y = pArr.getDouble(1).toFloat(),
-                        pressure = if (pArr.length() > 2) pArr.getDouble(2).toFloat() else 1f
+                        pressure = if (pArr.length() > 2) pArr.getDouble(2).toFloat() else 1f,
+                        tilt = if (pArr.length() > 3) pArr.getDouble(3).toFloat() else 0f,
+                        orientation = if (pArr.length() > 4) pArr.getDouble(4).toFloat() else 0f,
+                        timestampMs = if (pArr.length() > 5) pArr.optLong(5, 0L) else 0L
                     )
                 )
             }
@@ -158,6 +172,7 @@ object PngVectorCodec {
             val style = PenStyle.entries.firstOrNull { it.name == styleName } ?: PenStyle.PEN
             val tipName = obj.optString("highlighterTip", HighlighterTip.ROUND.name)
             val tip = HighlighterTip.entries.firstOrNull { it.name == tipName } ?: HighlighterTip.ROUND
+            val parsedBrushSnapshot = obj.optJSONObject("brushSnapshot")?.let { BrushDefinition.fromJson(it) }
             strokes.add(
                 InkStroke(
                     id = obj.optString("id"),
@@ -173,7 +188,10 @@ object PngVectorCodec {
                     brushStyle = obj.optString("brushStyle").takeIf { it.isNotBlank() }?.let { bn ->
                         ArtisticBrushStyle.entries.firstOrNull { it.name == bn }
                     },
-                    layerId = obj.optString("layerId").takeIf { it.isNotBlank() }
+                    layerId = obj.optString("layerId").takeIf { it.isNotBlank() },
+                    smoothingPercent = obj.optInt("smoothingPercent", 15).coerceIn(0, 100),
+                    brushSnapshot = parsedBrushSnapshot,
+                    brushEngineVersion = obj.optInt("brushEngineVersion", BrushDefinition.CURRENT_ENGINE_VERSION)
                 )
             )
         }

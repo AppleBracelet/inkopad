@@ -15,6 +15,8 @@ import com.example.model.AppLanguage
 import com.example.model.AppPreferencesState
 import com.example.model.AppThemeMode
 import com.example.model.ArtisticBrushStyle
+import com.example.model.BrushDefinition
+import com.example.model.BuiltInBrushes
 import com.example.model.CompanionApp
 import com.example.model.EraserMode
 import com.example.model.HighlighterTip
@@ -56,6 +58,8 @@ class PreferencesRepository(private val context: Context) {
         val BRUSH_WIDTH = floatPreferencesKey("brush_width")
         val BRUSH_COLOR = longPreferencesKey("brush_color")
         val BRUSH_OPACITY = floatPreferencesKey("brush_opacity")
+        val ACTIVE_BRUSH_PRESET_ID = stringPreferencesKey("active_brush_preset_id")
+        val BRUSH_PRESETS_JSON = stringPreferencesKey("brush_presets_json")
 
         val EINK_OPTIMIZED = booleanPreferencesKey("eink_optimized")
         val HIGH_CONTRAST = booleanPreferencesKey("high_contrast_theme")
@@ -112,6 +116,19 @@ class PreferencesRepository(private val context: Context) {
                 put(toolKey, StrokeTuning(smoothingPercent = smooth, stabilizationPercent = stab, usePressure = press))
             }
         }
+        val savedPresets = BrushDefinition.deserializeList(prefs[Keys.BRUSH_PRESETS_JSON])
+        val mergedPresets = if (savedPresets.isEmpty()) {
+            BuiltInBrushes.ALL
+        } else {
+            val savedById = savedPresets.associateBy { it.id }
+            val builtIns = BuiltInBrushes.ALL.map { factory -> savedById[factory.id] ?: factory }
+            val customOnly = savedPresets.filter { !it.isBuiltIn && BuiltInBrushes.forId(it.id) == null }
+            builtIns + customOnly
+        }
+        val activePresetId = prefs[Keys.ACTIVE_BRUSH_PRESET_ID]
+            ?.takeIf { id -> mergedPresets.any { it.id == id } }
+            ?: BuiltInBrushes.ID_CHARCOAL
+        val activePreset = mergedPresets.firstOrNull { it.id == activePresetId } ?: BuiltInBrushes.ALL.first()
         val penConfig = PenConfig(
             penStyle = penStyle,
             nibAngleDeg = (prefs[Keys.NIB_ANGLE] ?: 40f).coerceIn(15f, 75f),
@@ -125,12 +142,14 @@ class PreferencesRepository(private val context: Context) {
             highlighterTip = HighlighterTip.entries.firstOrNull {
                 it.name == prefs[Keys.HIGHLIGHTER_TIP]
             } ?: HighlighterTip.ROUND,
-            brushStyle = ArtisticBrushStyle.entries.firstOrNull {
+            brushStyle = activePreset.kind.toLegacyArtisticStyle() ?: ArtisticBrushStyle.entries.firstOrNull {
                 it.name == prefs[Keys.BRUSH_STYLE]
             } ?: ArtisticBrushStyle.CHARCOAL,
-            brushWidthDp = (prefs[Keys.BRUSH_WIDTH] ?: 14.0f).coerceIn(3f, 44f),
-            brushColorArgb = prefs[Keys.BRUSH_COLOR] ?: 0xFF1F2937L,
-            brushOpacity = (prefs[Keys.BRUSH_OPACITY] ?: 0.85f).coerceIn(0.15f, 1.0f),
+            brushWidthDp = (prefs[Keys.BRUSH_WIDTH] ?: activePreset.baseSizeDp).coerceIn(1.5f, 52f),
+            brushColorArgb = prefs[Keys.BRUSH_COLOR] ?: activePreset.colorArgb,
+            brushOpacity = (prefs[Keys.BRUSH_OPACITY] ?: activePreset.opacity).coerceIn(0.10f, 1.0f),
+            activeBrushPresetId = activePresetId,
+            brushPresets = mergedPresets,
             toolTunings = toolTunings
         )
         val highContrastLegacy = prefs[Keys.HIGH_CONTRAST] ?: false
@@ -390,5 +409,13 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setToolPressure(toolKey: String, enabled: Boolean) {
         context.dataStore.edit { it[Keys.pressureKey(toolKey)] = enabled }
+    }
+
+    suspend fun setActiveBrushPresetId(presetId: String) {
+        context.dataStore.edit { it[Keys.ACTIVE_BRUSH_PRESET_ID] = presetId }
+    }
+
+    suspend fun saveBrushPresets(presets: List<BrushDefinition>) {
+        context.dataStore.edit { it[Keys.BRUSH_PRESETS_JSON] = BrushDefinition.serializeList(presets) }
     }
 }
