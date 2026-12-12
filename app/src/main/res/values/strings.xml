@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name">Inkopad</string>
+    <string name="edit_in_inknote">Editar en Inkopad</string>
+    <string name="tool_pen">Bolígrafo</string>
+    <string name="tool_eraser">Borrador</string>
+    <string name="tool_selector">Selector</string>
+    <string name="action_undo">Deshacer</string>
+    <string name="action_redo">Rehacer</string>
+    <string name="action_approve">Aprobar e incrustar</string>
+    <string name="action_discard">Descartar o eliminar</string>
+    <string name="action_templates">Plantilla</string>
+    <string name="action_library">Notas y ajustes</string>
+    <string name="template_blank">Blanco</string>
+    <string name="template_lined">Rayas</string>
+    <string name="template_grid">Cuadros</string>
+    <string name="pen_thickness_title">Grosor del bolígrafo</string>
+    <string name="pen_palette_title">Paleta de colores</string>
+    <string name="customize_slot">Personalizar</string>
+    <string name="eink_mode">Modo E-Ink (Bigme B7 Pro)</string>
+    <string name="high_contrast_theme">Tema Alto Contraste</string>
+    <string name="palm_rejection">Rechazo de palma</string>
+    <string name="discard_dialog_title">¿Descartar cambios?</string>
+    <string name="discard_changes">Descartar cambios</string>
+    <string name="delete_drawing">Eliminar dibujo</string>
+    <string name="cancel">Cancelar</string>
+</resources>
