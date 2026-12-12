@@ -320,6 +320,38 @@ class InkStrokeRenderer {
             return
         }
 
+        // 0% smoothing fast path for standard Pen: exact raw polyline matching Bigme ION live ink
+        // pixel-for-pixel with zero midpoint interpolation and zero shape shift on pen-up.
+        if (stroke.smoothingPercent <= 0 && stroke.penStyle == PenStyle.PEN) {
+            strokePaint.color = colorInt
+            strokePaint.strokeCap = Paint.Cap.ROUND
+            strokePaint.strokeJoin = Paint.Join.ROUND
+            if (!stroke.usePressure) {
+                strokePaint.strokeWidth = baseWidthPx.coerceAtLeast(1.2f)
+                quadPath.reset()
+                quadPath.moveTo((pts[0].x + offsetX) * scale, (pts[0].y + offsetY) * scale)
+                for (i in 1 until pts.size) {
+                    quadPath.lineTo((pts[i].x + offsetX) * scale, (pts[i].y + offsetY) * scale)
+                }
+                canvas.drawPath(quadPath, strokePaint)
+            } else {
+                for (i in 1 until pts.size) {
+                    val a = pts[i - 1]
+                    val b = pts[i]
+                    val avgP = (a.pressure + b.pressure) * 0.5f
+                    strokePaint.strokeWidth = (baseWidthPx * inkWeightFactor(avgP, true)).coerceAtLeast(1.2f)
+                    canvas.drawLine(
+                        (a.x + offsetX) * scale,
+                        (a.y + offsetY) * scale,
+                        (b.x + offsetX) * scale,
+                        (b.y + offsetY) * scale,
+                        strokePaint
+                    )
+                }
+            }
+            return
+        }
+
         if (pts.size == 2) {
             val a = pts[0]
             val b = pts[1]

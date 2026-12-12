@@ -18,6 +18,8 @@ import java.lang.reflect.InvocationHandler
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
 import kotlin.math.min
@@ -123,7 +125,43 @@ class BigmeNativeSurfaceBackend(
     @Volatile
     private var lastDaemonEventUptimeMs: Long = 0L
 
-    // Last drawn stroke screen bbox in ION buffer (for silent canonical sync on pen-up)
+    // Lock-free queue coalescing binder touch samples onto a single main-thread drain runnable
+    // (eliminates 225 lambda allocations/sec and Looper message flooding during fast writing).
+    private data class DaemonTouchEvent(
+        val action: Int,
+        val x: Float,
+        val y: Float,
+        val pressure: Float,
+        val timestampMs: Long,
+        val isEraser: Boolean
+    )
+    private val daemonEventQueue = ConcurrentLinkedQueue<DaemonTouchEvent>()
+    private val drainScheduled = AtomicBoolean(false)
+    private val drainDaemonEventsRunnable: Runnable = Runnable {
+        drainScheduled.set(false)
+        while (true) {
+            val ev = daemonEventQueue.poll() ?: break
+            when (ev.action) {
+                ACTION_DOWN -> stylusSink.onBigmeDaemonStrokeBegin(ev.x, ev.y, ev.pressure, ev.timestampMs, ev.isEraser)
+                ACTION_MOVE -> stylusSink.onBigmeDaemonStrokeMove(ev.x, ev.y, ev.pressure, ev.timestampMs)
+                ACTION_UP, ACTION_LEAVE -> stylusSink.onBigmeDaemonStrokeEnd(ev.x, ev.y, ev.pressure, ev.timestampMs)
+            }
+        }
+        // Handle race where a new event arrived just before drainScheduled became false
+        if (!daemonEventQueue.isEmpty() && drainScheduled.compareAndSet(false, true)) {
+            mainHandler.post(drainDaemonEventsRunnable)
+        }
+    }
+
+    // Debounced SurfaceView + ION sync so consecutive rapid letters NEVER trigger full-screen
+    // SurfaceFlinger composes or contend on ionCanvasLock while the user is writing a word.
+    @Volatile
+    private var pendingSurfaceCommit = false
+    private val pendingSurfaceCommitRunnable = Runnable {
+        flushPendingSurfaceCommit(allowSkipIfDrawing = true)
+    }
+
+    // Last drawn stroke screen bbox in ION buffer (for silent canonical sync on pen-up pause)
     private val ionStrokeBbox = Rect()
     private var hasIonStrokeInk = false
 
@@ -163,6 +201,10 @@ class BigmeNativeSurfaceBackend(
 
     fun setPenModeActive(active: Boolean) {
         if (penModeActive == active) return
+        if (!active && pendingSurfaceCommit) {
+            // Flush accumulated ION strokes to SurfaceView BEFORE turning off the overlay so ink never flickers
+            flushPendingSurfaceCommit(allowSkipIfDrawing = false, syncIon = false)
+        }
         penModeActive = active
         if (active && isConnected && !uiOverlayBlocking) {
             // Seed ION buffer with current canonical bitmap before re-enabling overlay
@@ -174,6 +216,9 @@ class BigmeNativeSurfaceBackend(
 
     override fun onUiOverlayVisibilityChanged(overlayOpen: Boolean) {
         if (uiOverlayBlocking == overlayOpen) return
+        if (overlayOpen && pendingSurfaceCommit) {
+            flushPendingSurfaceCommit(allowSkipIfDrawing = false, syncIon = false)
+        }
         uiOverlayBlocking = overlayOpen
         if (!overlayOpen && isConnected && penModeActive) {
             syncIonFromCommitted(dirtyRegion = null, forceGu16 = false)
@@ -187,6 +232,9 @@ class BigmeNativeSurfaceBackend(
 
     override fun onHostWindowFocusChanged(hasFocus: Boolean) {
         if (!hasFocus) {
+            if (pendingSurfaceCommit) {
+                flushPendingSurfaceCommit(allowSkipIfDrawing = false, syncIon = false)
+            }
             setDaemonInputAndOverlay(inputEnabled = false, overlayEnabled = false)
         } else if (isSurfaceReady) {
             fullFrameWarmupRemaining = 2
@@ -414,25 +462,54 @@ class BigmeNativeSurfaceBackend(
     override fun commitWetStroke() {
         if (!isSurfaceReady) return
         fullFrameWarmupRemaining = 2
-        // 1. Blit canonical committedBitmap (with full AA, pressure, calligraphy) onto SurfaceView
+        // When Bigme's ION overlay is actively displaying the live pen ink and committedBitmap
+        // was already updated incrementally in RAM, defer the full-screen SurfaceView commit +
+        // silent ION sync until the user pauses (~450ms). This eliminates full-screen SurfaceFlinger
+        // composes and ionCanvasLock contention between consecutive rapid letters!
+        val canDeferOnIon = isConnected &&
+            penModeActive &&
+            !uiOverlayBlocking &&
+            !cache.needsCommittedRebuild &&
+            !cache.needsBackgroundRebuild
+        if (canDeferOnIon) {
+            pendingSurfaceCommit = true
+            mainHandler.removeCallbacks(pendingSurfaceCommitRunnable)
+            mainHandler.postDelayed(pendingSurfaceCommitRunnable, SURFACE_COMMIT_IDLE_MS)
+            return
+        }
+        flushPendingSurfaceCommit(allowSkipIfDrawing = true, syncIon = isConnected && penModeActive && !uiOverlayBlocking)
+    }
+
+    private fun flushPendingSurfaceCommit(
+        allowSkipIfDrawing: Boolean,
+        syncIon: Boolean = isConnected && penModeActive && !uiOverlayBlocking
+    ) {
+        mainHandler.removeCallbacks(pendingSurfaceCommitRunnable)
+        if (allowSkipIfDrawing && binderStrokeInProgress) {
+            // User already started the next rapid letter; keep pending flag so next pen-up flushes.
+            return
+        }
+        pendingSurfaceCommit = false
+        if (!isSurfaceReady) return
+        // 1. Blit canonical committedBitmap onto SurfaceView once during writing pause
         renderSceneToSurfaceView(syncIonOverlay = false, forceGu16 = false, includeActive = false)
-        // 2. Silently sync ONLY the stroke's bbox in ION from committedBitmap (PorterDuff.SRC, NO inValidate)
-        //    instead of wiping to WHITE. Skip if the user already started a rapid next stroke on the binder
-        //    thread so we never overwrite or clip the start of stroke N+1!
+        // 2. Silently sync ONLY the accumulated strokes' bbox in ION from committedBitmap (PorterDuff.SRC, NO inValidate)
         val regionToSync = synchronized(ionBboxLock) {
-            if (!binderStrokeInProgress && hasIonStrokeInk && !ionStrokeBbox.isEmpty) {
+            if ((!allowSkipIfDrawing || !binderStrokeInProgress) && hasIonStrokeInk && !ionStrokeBbox.isEmpty) {
                 val copy = Rect(ionStrokeBbox)
                 hasIonStrokeInk = false
                 ionStrokeBbox.setEmpty()
                 copy
             } else null
         }
-        if (regionToSync != null && isConnected && penModeActive && !uiOverlayBlocking && !binderStrokeInProgress) {
+        if (syncIon && regionToSync != null && (!allowSkipIfDrawing || !binderStrokeInProgress)) {
             syncIonFromCommitted(dirtyRegion = regionToSync, forceGu16 = false)
         }
     }
 
     override fun cancelWetStroke() {
+        mainHandler.removeCallbacks(pendingSurfaceCommitRunnable)
+        pendingSurfaceCommit = false
         if (!isSurfaceReady) return
         fullFrameWarmupRemaining = 2
         val syncIon = isConnected && penModeActive && !uiOverlayBlocking
@@ -444,6 +521,8 @@ class BigmeNativeSurfaceBackend(
     }
 
     override fun requestMultiBufferRedraw(dirtyScreenRect: Rect?) {
+        mainHandler.removeCallbacks(pendingSurfaceCommitRunnable)
+        pendingSurfaceCommit = false
         if (!isSurfaceReady) return
         fullFrameWarmupRemaining = 2
         // Only sync ION + GU16 when the ION overlay is actively displayed (never spam GU16 during
@@ -458,6 +537,8 @@ class BigmeNativeSurfaceBackend(
     }
 
     fun triggerHardwareGc16Refresh(): Boolean {
+        mainHandler.removeCallbacks(pendingSurfaceCommitRunnable)
+        pendingSurfaceCommit = false
         val c = clientObj ?: return false
         if (!isConnected || !isSurfaceReady) return false
         return runCatching {
@@ -597,6 +678,9 @@ class BigmeNativeSurfaceBackend(
     }
 
     private fun disconnectClient() {
+        mainHandler.removeCallbacks(pendingSurfaceCommitRunnable)
+        pendingSurfaceCommit = false
+        daemonEventQueue.clear()
         val c = clientObj
         clientObj = null
         isConnected = false
@@ -690,6 +774,9 @@ class BigmeNativeSurfaceBackend(
                         when (action) {
                             ACTION_DOWN -> {
                                 binderStrokeInProgress = true
+                                // Cancel any deferred SurfaceView flush immediately so the new stroke
+                                // gets 100% uncontended EPD HAL bandwidth.
+                                mainHandler.removeCallbacks(pendingSurfaceCommitRunnable)
                                 lastX = x
                                 lastY = y
                                 lastIonPressure = if (rawP <= 0.01f) 0.6f else rawP.coerceIn(0.15f, 1.2f)
@@ -703,8 +790,9 @@ class BigmeNativeSurfaceBackend(
                                 ).coerceAtLeast(1.2f)
                                 ionPaint.color = liveStrokeColorInt
                                 if (strokePaintingToIon) {
-                                    // Paint initial point so short dots / periods / "i" dots appear immediately
-                                    val pad = ionPaint.strokeWidth.toInt() + 4
+                                    // Paint initial dot AND invalidate immediately so stroke starts,
+                                    // short flicks, periods, and "i" dots appear at t=0 without waiting for MOVE.
+                                    val pad = ionPaint.strokeWidth.toInt() + 3
                                     synchronized(ionCanvasLock) {
                                         val clipL = livePageClipLeft
                                         val clipT = livePageClipTop
@@ -719,22 +807,29 @@ class BigmeNativeSurfaceBackend(
                                             ionCanvas.drawPoint(x, y, ionPaint)
                                         }
                                     }
-                                    accumDirty.set(x.toInt() - pad, y.toInt() - pad, x.toInt() + pad, y.toInt() + pad)
-                                    hasAccumDirty = true
+                                    val dotL = x.toInt() - pad
+                                    val dotT = y.toInt() - pad
+                                    val dotR = x.toInt() + pad
+                                    val dotB = y.toInt() + pad
+                                    accumDirty.set(dotL, dotT, dotR, dotB)
                                     synchronized(ionBboxLock) {
                                         if (!hasIonStrokeInk) {
-                                            ionStrokeBbox.set(accumDirty)
+                                            ionStrokeBbox.set(dotL, dotT, dotR, dotB)
                                             hasIonStrokeInk = true
                                         } else {
-                                            ionStrokeBbox.union(accumDirty)
+                                            ionStrokeBbox.union(dotL, dotT, dotR, dotB)
                                         }
                                     }
+                                    runCatching {
+                                        mInValidate?.invoke(c, accumDirty, MODE_HANDWRITE)
+                                    }
+                                    hasAccumDirty = false
                                 }
                             }
                             ACTION_MOVE -> {
                                 if (strokePaintingToIon) {
                                     val clampedP = if (rawP <= 0.01f) lastIonPressure else rawP.coerceIn(0.15f, 1.2f)
-                                    lastIonPressure = lastIonPressure * 0.65f + clampedP * 0.35f
+                                    lastIonPressure = lastIonPressure * 0.30f + clampedP * 0.70f
                                     ionPaint.strokeWidth = (
                                         liveStrokeWidthPx * InkStrokeRenderer.inkWeightFactor(lastIonPressure, liveUsePressure)
                                     ).coerceAtLeast(1.2f)
@@ -813,18 +908,26 @@ class BigmeNativeSurfaceBackend(
                     }
                 }
 
-                if (count == 1 || count % 50 == 0) {
+                // Report daemon activation ONCE (never mid-stroke!) so Compose never recomposes
+                // and triggers SurfaceFlinger/EPD HAL stalls while the user is writing fast.
+                if (count == 1) {
                     mainHandler.post {
-                        onStatusChanged("Conectado (InputListener activo: $count ev.)", count)
+                        onStatusChanged("Conectado (InputListener activo)", count)
                     }
                 }
 
-                mainHandler.post {
-                    when (action) {
-                        ACTION_DOWN -> stylusSink.onBigmeDaemonStrokeBegin(x, y, rawP, nowUptime, isEraser)
-                        ACTION_MOVE -> stylusSink.onBigmeDaemonStrokeMove(x, y, rawP, nowUptime)
-                        ACTION_UP, ACTION_LEAVE -> stylusSink.onBigmeDaemonStrokeEnd(x, y, rawP, nowUptime)
-                    }
+                daemonEventQueue.add(
+                    DaemonTouchEvent(
+                        action = action,
+                        x = x,
+                        y = y,
+                        pressure = rawP,
+                        timestampMs = nowUptime,
+                        isEraser = isEraser
+                    )
+                )
+                if (drainScheduled.compareAndSet(false, true)) {
+                    mainHandler.post(drainDaemonEventsRunnable)
                 }
                 return 0
             }
@@ -839,6 +942,7 @@ class BigmeNativeSurfaceBackend(
 
     companion object {
         private const val COMMIT_INTERVAL_MS = 16L
+        private const val SURFACE_COMMIT_IDLE_MS = 450L
 
         private const val ACTION_DOWN = 1
         private const val ACTION_MOVE = 2

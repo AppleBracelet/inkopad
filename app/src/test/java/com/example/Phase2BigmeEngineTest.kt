@@ -154,10 +154,10 @@ class Phase2BigmeEngineTest {
     }
 
     @Test
-    fun stabilizationSlider_scalesMonotonicallyAndDefaultPenIsLow() {
+    fun stabilizationSlider_scalesMonotonicallyAndDefaultPenIsRaw() {
         val defaults = PenConfig().activePenTuning()
         assertEquals(0, defaults.stabilizationPercent)
-        assertTrue("Default pen smoothing should be low (<= 15%), got ${defaults.smoothingPercent}", defaults.smoothingPercent <= 15)
+        assertEquals(0, defaults.smoothingPercent)
 
         val rawSmoother = AdaptiveStrokeSmoother()
         rawSmoother.reset(0f, 0f, 0.7f, 0L, isStylus = true)

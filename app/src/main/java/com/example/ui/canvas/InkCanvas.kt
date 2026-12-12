@@ -56,7 +56,7 @@ fun InkCanvas(
     brushWidthDp: Float,
     brushOpacity: Float,
     pressureSensitivity: Boolean,
-    penSmoothingPercent: Int = 10,
+    penSmoothingPercent: Int = 0,
     penStabilizationPercent: Int = 0,
     highlighterSmoothingPercent: Int = 10,
     highlighterStabilizationPercent: Int = 0,

@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -72,7 +73,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -860,9 +860,9 @@ private fun CompanionStatusBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .padding(horizontal = 6.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             PageNavigationBar(
                 currentPageIndex = currentPageIndex,
@@ -935,25 +935,27 @@ private fun PageNavigationBar(
 ) {
     val eInkStyle = LocalEInkStyle.current
     Surface(
-        modifier = modifier.testTag("page_navigation_bar"),
-        shape = RoundedCornerShape(10.dp),
+        modifier = modifier
+            .height(28.dp)
+            .testTag("page_navigation_bar"),
+        shape = RoundedCornerShape(7.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
-            width = if (eInkStyle.highContrast) 1.8.dp else 1.dp,
+            width = if (eInkStyle.highContrast) 1.5.dp else 1.dp,
             color = MaterialTheme.colorScheme.outline
         ),
         tonalElevation = 0.dp
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            modifier = Modifier.padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+            horizontalArrangement = Arrangement.spacedBy(1.dp)
         ) {
             if (pageCount > 1) {
                 Box(
                     modifier = Modifier
-                        .size(30.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .size(26.dp)
+                        .clip(RoundedCornerShape(5.dp))
                         .clickable(enabled = currentPageIndex > 0, onClick = onPrevPage)
                         .testTag("page_prev_button"),
                     contentAlignment = Alignment.Center
@@ -962,7 +964,7 @@ private fun PageNavigationBar(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                         contentDescription = "Página anterior",
                         tint = MaterialTheme.colorScheme.onSurface.copy(alpha = if (currentPageIndex > 0) 1f else 0.3f),
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
@@ -972,15 +974,15 @@ private fun PageNavigationBar(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier
-                    .padding(horizontal = 5.dp)
+                    .padding(horizontal = 4.dp)
                     .testTag("page_indicator_text")
             )
 
             if (pageCount > 1) {
                 Box(
                     modifier = Modifier
-                        .size(30.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .size(26.dp)
+                        .clip(RoundedCornerShape(5.dp))
                         .clickable(enabled = currentPageIndex < pageCount - 1, onClick = onNextPage)
                         .testTag("page_next_button"),
                     contentAlignment = Alignment.Center
@@ -989,15 +991,15 @@ private fun PageNavigationBar(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                         contentDescription = "Página siguiente",
                         tint = MaterialTheme.colorScheme.onSurface.copy(alpha = if (currentPageIndex < pageCount - 1) 1f else 0.3f),
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
 
             Box(
                 modifier = Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(6.dp))
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(5.dp))
                     .clickable(onClick = onAddPage)
                     .testTag("page_add_button"),
                 contentAlignment = Alignment.Center
@@ -1006,15 +1008,15 @@ private fun PageNavigationBar(
                     imageVector = Icons.AutoMirrored.Rounded.NoteAdd,
                     contentDescription = "Agregar página",
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(17.dp)
+                    modifier = Modifier.size(15.dp)
                 )
             }
 
             if (pageCount > 1) {
                 Box(
                     modifier = Modifier
-                        .size(30.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .size(26.dp)
+                        .clip(RoundedCornerShape(5.dp))
                         .clickable(onClick = onDeletePage)
                         .testTag("page_delete_button"),
                     contentAlignment = Alignment.Center
@@ -1023,7 +1025,7 @@ private fun PageNavigationBar(
                         imageVector = Icons.Rounded.Delete,
                         contentDescription = "Eliminar página actual",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(14.dp)
                     )
                 }
             }
@@ -1051,9 +1053,9 @@ private fun SelectorModeBar(
         tonalElevation = 0.dp
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             SelectionMode.entries.forEach { mode ->
                 val icon = if (mode == SelectionMode.LASSO) {
@@ -1116,39 +1118,41 @@ private fun ViewportZoomBar(
     val pct = (zoomScale * 100f).roundToInt()
 
     Surface(
-        modifier = modifier.testTag("viewport_zoom_bar"),
-        shape = RoundedCornerShape(10.dp),
+        modifier = modifier
+            .height(28.dp)
+            .testTag("viewport_zoom_bar"),
+        shape = RoundedCornerShape(7.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
-            width = if (eInkStyle.highContrast) 1.8.dp else 1.dp,
+            width = if (eInkStyle.highContrast) 1.5.dp else 1.dp,
             color = MaterialTheme.colorScheme.outline
         ),
         tonalElevation = 0.dp
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            modifier = Modifier.padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+            horizontalArrangement = Arrangement.spacedBy(1.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(6.dp))
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(5.dp))
                     .clickable(onClick = onZoomOut)
                     .testTag("zoom_out_button"),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Rounded.Remove, contentDescription = "Alejar", modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.Remove, contentDescription = "Alejar", modifier = Modifier.size(15.dp))
             }
 
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(5.dp))
                     .clickable(onClick = onReset)
-                    .padding(horizontal = 5.dp, vertical = 6.dp)
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
                     .testTag("zoom_reset_button"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
                     text = "$pct%",
@@ -1159,7 +1163,7 @@ private fun ViewportZoomBar(
                     Icon(
                         imageVector = Icons.Rounded.CenterFocusStrong,
                         contentDescription = "Restablecer 100%",
-                        modifier = Modifier.size(13.dp),
+                        modifier = Modifier.size(12.dp),
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
@@ -1167,19 +1171,19 @@ private fun ViewportZoomBar(
 
             Box(
                 modifier = Modifier
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(6.dp))
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(5.dp))
                     .clickable(onClick = onZoomIn)
                     .testTag("zoom_in_button"),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = "Acercar", modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.Add, contentDescription = "Acercar", modifier = Modifier.size(15.dp))
             }
 
             Box(
                 modifier = Modifier
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(6.dp))
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(5.dp))
                     .clickable(onClick = onFit)
                     .testTag("zoom_fit_button"),
                 contentAlignment = Alignment.Center
@@ -1187,7 +1191,7 @@ private fun ViewportZoomBar(
                 Icon(
                     imageVector = Icons.Rounded.FitScreen,
                     contentDescription = "Ajustar dibujo a pantalla",
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(15.dp)
                 )
             }
         }
@@ -1203,10 +1207,10 @@ private fun StatusPillChip(
     testTag: String,
     onClick: () -> Unit
 ) {
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(7.dp)
     Surface(
         modifier = Modifier
-            .minimumInteractiveComponentSize()
+            .height(28.dp)
             .clip(shape)
             .clickable(onClick = onClick)
             .testTag(testTag),
@@ -1219,15 +1223,15 @@ private fun StatusPillChip(
         tonalElevation = 0.dp
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = label,
                 tint = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(14.dp)
+                modifier = Modifier.size(13.dp)
             )
             Text(
                 text = label,

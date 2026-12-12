@@ -111,30 +111,30 @@ fun TopToolDock(
                 val isWide = maxWidth >= 500.dp
                 val isUltraCompact = maxWidth < 380.dp
                 val baseButton = when {
-                    isWide -> 42.dp
-                    isUltraCompact -> 30.dp
-                    else -> 36.dp
+                    isWide -> 36.dp
+                    isUltraCompact -> 29.dp
+                    else -> 33.dp
                 }
-                val buttonSize = (baseButton.value * toolbarSize.scaleFactor).coerceIn(28f, 52f).dp
+                val buttonSize = (baseButton.value * toolbarSize.scaleFactor).coerceIn(27f, 46f).dp
                 val baseIcon = when {
-                    isWide -> 20.dp
-                    isUltraCompact -> 16.dp
-                    else -> 18.dp
+                    isWide -> 18.dp
+                    isUltraCompact -> 15.dp
+                    else -> 17.dp
                 }
-                val iconSize = (baseIcon.value * toolbarSize.scaleFactor).coerceIn(15f, 25f).dp
-                val hPadding = if (isWide) 10.dp else 4.dp
+                val iconSize = (baseIcon.value * toolbarSize.scaleFactor).coerceIn(14f, 23f).dp
+                val hPadding = if (isWide) 6.dp else 4.dp
                 val itemGap = when {
-                    isWide -> 6.dp
+                    isWide -> 3.dp
                     isUltraCompact -> 2.dp
-                    else -> 3.dp
+                    else -> 2.dp
                 }
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = hPadding, vertical = 6.dp),
+                        .padding(horizontal = hPadding, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(if (isWide) 8.dp else 4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(if (isWide) 5.dp else 3.dp)
                 ) {
                     // Left group: Library + Drawing tools (horizontally scrollable on narrow phones, full row on Bigme B7 Pro)
                     Row(
@@ -276,7 +276,7 @@ fun TopToolDock(
                     // Right group: Discard (X) & Approve (✓)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(if (isWide) 6.dp else 4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(if (isWide) 4.dp else 3.dp)
                     ) {
                         ActionDecisionButton(
                             icon = Icons.Rounded.Close,
@@ -317,11 +317,11 @@ private fun PenDockButton(
     buttonHeight: Dp,
     onClick: () -> Unit
 ) {
-    val shape = RoundedCornerShape(9.dp)
+    val shape = RoundedCornerShape(8.dp)
     val bgColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface
     val fgColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
     val border = BorderStroke(
-        width = if (highContrast || selected) 1.8.dp else 1.dp,
+        width = if (highContrast || selected) 1.6.dp else 1.dp,
         color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
     )
 
@@ -338,9 +338,9 @@ private fun PenDockButton(
         shadowElevation = 0.dp
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = if (compact) 6.dp else 9.dp),
+            modifier = Modifier.padding(horizontal = if (compact) 5.dp else 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 5.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 3.dp)
         ) {
             val penIcon = when {
                 penConfig.penStyle == PenStyle.CALLIGRAPHY -> Icons.Rounded.HistoryEdu
@@ -352,12 +352,12 @@ private fun PenDockButton(
                 imageVector = penIcon,
                 contentDescription = penConfig.penStyle.label,
                 tint = fgColor,
-                modifier = Modifier.size(if (compact) 17.dp else 20.dp)
+                modifier = Modifier.size(if (compact) 16.dp else 18.dp)
             )
-            val dotDp = (5f + (penConfig.activeWidthDp / 24f) * 7f).dp
+            val dotDp = (4.5f + (penConfig.activeWidthDp / 24f) * 6.5f).dp
             Box(
                 modifier = Modifier
-                    .size(if (compact) 13.dp else 16.dp)
+                    .size(if (compact) 12.dp else 14.dp)
                     .clip(CircleShape)
                     .background(if (selected) Color.White else MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center
@@ -375,7 +375,7 @@ private fun PenDockButton(
                     imageVector = Icons.Rounded.ArrowDropDown,
                     contentDescription = if (menuOpen) "Cerrar opciones de bolígrafo" else "Opciones de bolígrafo",
                     tint = fgColor,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(14.dp)
                 )
             }
         }
@@ -394,7 +394,7 @@ private fun DockIconButton(
     testTag: String,
     onClick: () -> Unit
 ) {
-    val shape = RoundedCornerShape(9.dp)
+    val shape = RoundedCornerShape(8.dp)
     val bgColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface
     val fgColor = when {
         !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = if (highContrast) 0.28f else 0.32f)
@@ -444,7 +444,7 @@ private fun ActionDecisionButton(
     testTag: String,
     onClick: () -> Unit
 ) {
-    val shape = RoundedCornerShape(9.dp)
+    val shape = RoundedCornerShape(8.dp)
     val bgColor = when {
         highContrast && isApprove -> Color.Black
         highContrast && !isApprove -> Color.White
@@ -505,7 +505,7 @@ private fun DockVerticalDivider(color: Color) {
         modifier = Modifier
             .padding(horizontal = 1.dp)
             .width(1.dp)
-            .height(22.dp)
+            .height(18.dp)
             .background(color)
     )
 }

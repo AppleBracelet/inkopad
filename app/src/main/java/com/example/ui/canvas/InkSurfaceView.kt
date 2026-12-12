@@ -112,7 +112,7 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
     private var brushWidthDp: Float = 14.0f
     private var brushOpacity: Float = 0.85f
     private var pressureSensitivity: Boolean = true
-    private var penSmoothingPercent: Int = 10
+    private var penSmoothingPercent: Int = 0
     private var penStabilizationPercent: Int = 0
     private var highlighterSmoothingPercent: Int = 10
     private var highlighterStabilizationPercent: Int = 0
@@ -189,7 +189,6 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
     private var preSinglePanX = 0f
     private var preSinglePanY = 0f
     private var singlePanStartMs = 0L
-    private var lastEdgeExclusionUpdateMs = 0L
 
     // Selection & Freeform Lasso tracking
     private val lassoWorldPoints = ArrayList<StrokePoint>(128)
@@ -394,7 +393,7 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
         brushWidthDp: Float,
         brushOpacity: Float,
         pressureSensitivity: Boolean,
-        penSmoothingPercent: Int = 10,
+        penSmoothingPercent: Int = 0,
         penStabilizationPercent: Int = 0,
         highlighterSmoothingPercent: Int = 10,
         highlighterStabilizationPercent: Int = 0,
@@ -559,8 +558,11 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
     }
 
     /**
-     * Prevents Android 14's edge Back gesture from intercepting and distorting strokes started near
-     * the left/right edges of the Bigme B7 Pro screen (respects Android's 200dp per-edge cap).
+     * Prevents Android 14's edge Back gesture from intercepting strokes started near the left/right
+     * edges of the Bigme B7 Pro screen (respects Android's 200dp per-edge cap).
+     * Called strictly on [onSizeChanged] — NEVER mid-stroke, because mutating
+     * `systemGestureExclusionRects` triggers ViewRootImpl layout traversals + SurfaceFlinger
+     * composes that stall Bigme's shared EPD HAL queue during fast handwriting.
      */
     private fun updateEdgeGestureExclusion(w: Int, h: Int, focusCenterY: Int = h / 2) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
@@ -575,14 +577,6 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
         runCatching {
             systemGestureExclusionRects = listOf(leftEdge, rightEdge)
         }
-    }
-
-    private fun updateEdgeExclusionForStylusY(viewY: Float) {
-        if (width <= 0 || height <= 0) return
-        val now = System.currentTimeMillis()
-        if (now - lastEdgeExclusionUpdateMs < 240L) return
-        lastEdgeExclusionUpdateMs = now
-        updateEdgeGestureExclusion(width, height, viewY.toInt())
     }
 
     /**
@@ -622,7 +616,6 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
         if (isUiOverlayOpen) return
         lastStylusSeenMs = System.currentTimeMillis()
         onStylusActivity?.invoke()
-        updateEdgeExclusionForStylusY(viewY)
         rollbackAccidentalPalmPanIfRecent()
         onCanvasInteractStart?.invoke()
 
@@ -679,7 +672,6 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
         if (!isDaemonStrokeActive || !isDrawing) return
         lastStylusSeenMs = System.currentTimeMillis()
         onStylusActivity?.invoke()
-        updateEdgeExclusionForStylusY(viewY)
         processInkSample(
             screenX = viewX,
             screenY = viewY,
@@ -1126,7 +1118,6 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
         if (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER) {
             lastStylusSeenMs = System.currentTimeMillis()
             onStylusActivity?.invoke()
-            updateEdgeExclusionForStylusY(event.getY(event.actionIndex))
         }
         return super.onHoverEvent(event)
     }
@@ -1142,7 +1133,6 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
         if (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER) {
             lastStylusSeenMs = System.currentTimeMillis()
             onStylusActivity?.invoke()
-            updateEdgeExclusionForStylusY(event.getY(actionIndex))
             rollbackAccidentalPalmPanIfRecent()
             // Avoid duplicate stroke capture when Bigme's binder InputListener is actively delivering stylus events
             val bigmeBackend = activeBackend as? BigmeNativeSurfaceBackend

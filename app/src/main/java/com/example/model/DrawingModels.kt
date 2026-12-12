@@ -129,7 +129,7 @@ enum class PalmRejectionMode(val label: String, val description: String) {
 }
 
 data class StrokeTuning(
-    val smoothingPercent: Int = 10,
+    val smoothingPercent: Int = 0,
     val stabilizationPercent: Int = 0,
     val usePressure: Boolean = true
 )
@@ -345,14 +345,14 @@ data class PenConfig(
                 listOf(KEY_HIGHLIGHTER)
 
         val DEFAULT_TOOL_TUNINGS: Map<String, StrokeTuning> = mapOf(
-            penKey(PenStyle.PEN) to StrokeTuning(smoothingPercent = 10, stabilizationPercent = 0, usePressure = true),
-            penKey(PenStyle.PENCIL) to StrokeTuning(smoothingPercent = 10, stabilizationPercent = 0, usePressure = true),
-            penKey(PenStyle.CALLIGRAPHY) to StrokeTuning(smoothingPercent = 15, stabilizationPercent = 5, usePressure = true),
-            brushKey(ArtisticBrushStyle.CHARCOAL) to StrokeTuning(smoothingPercent = 15, stabilizationPercent = 10, usePressure = true),
-            brushKey(ArtisticBrushStyle.WATERCOLOR) to StrokeTuning(smoothingPercent = 20, stabilizationPercent = 10, usePressure = true),
-            brushKey(ArtisticBrushStyle.INK_BRUSH) to StrokeTuning(smoothingPercent = 15, stabilizationPercent = 10, usePressure = true),
-            brushKey(ArtisticBrushStyle.SOFT_PASTEL) to StrokeTuning(smoothingPercent = 15, stabilizationPercent = 10, usePressure = true),
-            KEY_HIGHLIGHTER to StrokeTuning(smoothingPercent = 10, stabilizationPercent = 0, usePressure = false)
+            penKey(PenStyle.PEN) to StrokeTuning(smoothingPercent = 0, stabilizationPercent = 0, usePressure = true),
+            penKey(PenStyle.PENCIL) to StrokeTuning(smoothingPercent = 0, stabilizationPercent = 0, usePressure = true),
+            penKey(PenStyle.CALLIGRAPHY) to StrokeTuning(smoothingPercent = 10, stabilizationPercent = 0, usePressure = true),
+            brushKey(ArtisticBrushStyle.CHARCOAL) to StrokeTuning(smoothingPercent = 10, stabilizationPercent = 5, usePressure = true),
+            brushKey(ArtisticBrushStyle.WATERCOLOR) to StrokeTuning(smoothingPercent = 15, stabilizationPercent = 5, usePressure = true),
+            brushKey(ArtisticBrushStyle.INK_BRUSH) to StrokeTuning(smoothingPercent = 10, stabilizationPercent = 5, usePressure = true),
+            brushKey(ArtisticBrushStyle.SOFT_PASTEL) to StrokeTuning(smoothingPercent = 10, stabilizationPercent = 5, usePressure = true),
+            KEY_HIGHLIGHTER to StrokeTuning(smoothingPercent = 5, stabilizationPercent = 0, usePressure = false)
         )
         val DEFAULT_PALETTE_ARGB: List<Long> = listOf(
             0xFF111111L, // Negro
