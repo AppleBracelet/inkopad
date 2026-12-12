@@ -200,4 +200,20 @@ class Phase2BigmeEngineTest {
         assertEquals(0.82f, pts[5].pressure, 0.001f)
         assertEquals(0.82f, pts[6].pressure, 0.001f)
     }
+
+    @Test
+    fun emaByArc_preservesExactEndpointsAndPassesThroughWhenLambdaZero() {
+        val raw = listOf(
+            com.example.model.StrokePoint(0f, 0f, 0.8f),
+            com.example.model.StrokePoint(10f, 2f, 0.8f),
+            com.example.model.StrokePoint(20f, -2f, 0.8f),
+            com.example.model.StrokePoint(30f, 0f, 0.8f)
+        )
+        assertEquals(raw, AdaptiveStrokeSmoother.emaByArc(raw, 0.0))
+        val smoothed = AdaptiveStrokeSmoother.emaByArc(raw, 4.0)
+        assertEquals(raw.size, smoothed.size)
+        assertEquals(raw.first().x, smoothed.first().x, 0.0001f)
+        assertEquals(raw.last().x, smoothed.last().x, 0.0001f)
+        assertEquals(raw.last().y, smoothed.last().y, 0.0001f)
+    }
 }

@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Shader
+import com.example.engine.AdaptiveStrokeSmoother
 import com.example.engine.ArtisticBrushRenderer
 import com.example.model.ArtisticBrushStyle
 import com.example.model.HighlighterTip
@@ -271,8 +272,18 @@ class InkStrokeRenderer {
         offsetX: Float = 0f,
         offsetY: Float = 0f
     ) {
-        val pts = stroke.points
-        if (pts.isEmpty()) return
+        val rawPts = stroke.points
+        if (rawPts.isEmpty()) return
+        // Apply arc-length-invariant EMA (xnotes-android MIT) when user dials Smoothing > 0% on Pen;
+        // at 0% smoothing, `pts === rawPts` (100% exact raw coordinates, zero modification).
+        val pts = if (stroke.smoothingPercent > 0 && stroke.penStyle == PenStyle.PEN &&
+            stroke.brushSnapshot == null && stroke.brushStyle == null && !stroke.isHighlighter && rawPts.size >= 3
+        ) {
+            val lambdaWorld = (stroke.smoothingPercent.coerceIn(0, 100) / 100.0) * 3.0 * density
+            AdaptiveStrokeSmoother.emaByArc(rawPts, lambdaWorld)
+        } else {
+            rawPts
+        }
         val effectiveOpacity = if (stroke.isHighlighter) stroke.opacity.coerceIn(0.12f, 0.70f) else stroke.opacity
         val colorInt = applyOpacity(stroke.colorArgb, effectiveOpacity)
         val baseWidthPx = stroke.widthDp * density * scale

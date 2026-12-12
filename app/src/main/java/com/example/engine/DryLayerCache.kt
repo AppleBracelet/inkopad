@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.RectF
 import com.example.model.CanvasLayer
@@ -61,6 +63,11 @@ class DryLayerCache {
     private val pageBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
     }
+    private val activeDirtyRect = Rect()
+    private var hasActiveDirty = false
+    private val clearPaint = Paint().apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+    }
     private val bitmapBlitPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val pageRect = RectF()
     private val baseDestRect = Rect()
@@ -98,15 +105,42 @@ class DryLayerCache {
                 activeBitmap?.recycle()
                 activeBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                 activeCanvas = Canvas(activeBitmap!!)
+                activeDirtyRect.setEmpty()
+                hasActiveDirty = false
                 resized = true
             }
         }
         return resized
     }
 
+    fun markActiveDirty(rect: Rect?) {
+        if (rect == null || rect.isEmpty) return
+        synchronized(lock) {
+            if (!hasActiveDirty) {
+                activeDirtyRect.set(rect)
+                hasActiveDirty = true
+            } else {
+                activeDirtyRect.union(rect)
+            }
+        }
+    }
+
     fun clearActiveLayer() {
         synchronized(lock) {
-            activeBitmap?.eraseColor(Color.TRANSPARENT)
+            val bmp = activeBitmap ?: return
+            val ac = activeCanvas ?: return
+            if (hasActiveDirty && !activeDirtyRect.isEmpty) {
+                // Fast targeted clear (~25KB vs 8.5MB full-screen erase on Bigme E-Ink CPU!)
+                val l = (activeDirtyRect.left - 8).coerceIn(0, bmp.width).toFloat()
+                val t = (activeDirtyRect.top - 8).coerceIn(0, bmp.height).toFloat()
+                val r = (activeDirtyRect.right + 8).coerceIn(0, bmp.width).toFloat()
+                val b = (activeDirtyRect.bottom + 8).coerceIn(0, bmp.height).toFloat()
+                ac.drawRect(l, t, r, b, clearPaint)
+            } else {
+                bmp.eraseColor(Color.TRANSPARENT)
+            }
+            activeDirtyRect.setEmpty()
+            hasActiveDirty = false
         }
     }
 

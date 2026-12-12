@@ -172,8 +172,22 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
     private var strokeStartTimeMs = 0L
     private var strokeTravelWorld = 0f
     private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
+    private var activePointerIsStylus: Boolean = false
     private var activeEffectiveTool: DrawingTool = DrawingTool.PEN
     private var lastStylusSeenMs: Long = 0L
+
+    // Capacitive stylus spike & liftoff-hook filter state (eliminates sporadic stray lines on active pens)
+    private var lastAcceptedScreenX: Float = 0f
+    private var lastAcceptedScreenY: Float = 0f
+    private var lastAcceptedSampleMs: Long = 0L
+    private var avgStylusStepDp: Float = 0f
+    private var acceptedSampleCount: Int = 0
+    private var pendingSpikeScreenX: Float = Float.NaN
+    private var pendingSpikeScreenY: Float = Float.NaN
+    private var pendingSpikePressure: Float = 0f
+    private var pendingSpikeTimeMs: Long = 0L
+    private var pendingSpikeTilt: Float = 0f
+    private var pendingSpikeOrient: Float = 0f
 
     // Eraser gesture tracking
     private var eraserCursorWorld: Offset? = null
@@ -588,16 +602,17 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
     }
 
     /**
-     * If a resting palm accidentally triggered 1-finger pan right before the stylus touched down,
-     * cancel the pan and snap the viewport back to its pre-palm position seamlessly.
+     * If a resting palm accidentally triggered 1-finger pan right before the stylus touched down
+     * (or Android cancelled a resting palm via ACTION_CANCEL), cancel the pan and snap the viewport
+     * back to its pre-palm position seamlessly.
      */
-    private fun rollbackAccidentalPalmPanIfRecent() {
+    private fun rollbackAccidentalPalmPanIfRecent(maxWindowMs: Long = 900L) {
         if (!isSingleFingerPanning) return
         val elapsed = System.currentTimeMillis() - singlePanStartMs
         isSingleFingerPanning = false
         singlePanThresholdCrossed = false
         activePointerId = MotionEvent.INVALID_POINTER_ID
-        if (elapsed < 450L) {
+        if (elapsed < maxWindowMs) {
             val moved = abs(panX - preSinglePanX) > 0.5f || abs(panY - preSinglePanY) > 0.5f
             panX = preSinglePanX
             panY = preSinglePanY
@@ -1180,9 +1195,9 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
             MotionEvent.ACTION_DOWN -> {
                 requestUnbufferedDispatch(event)
                 parent?.requestDisallowInterceptTouchEvent(true)
-                onCanvasInteractStart?.invoke()
 
                 val isFingerTouch = toolType == MotionEvent.TOOL_TYPE_FINGER
+                val isStylusOrEraser = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
                 // Never allow a resting palm/finger to interrupt an active stylus stroke
                 if (isFingerTouch && (isDrawing || isDaemonStrokeActive)) {
                     perfMonitor.recordPalmRejection()
@@ -1197,13 +1212,13 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
                 panPointer0Id = MotionEvent.INVALID_POINTER_ID
                 panPointer1Id = MotionEvent.INVALID_POINTER_ID
 
-                // Reject large palm contacts early in BOTH STYLUS and FINGER modes
+                // Reject large palm contacts early in BOTH STYLUS and FINGER modes (WITHOUT closing open tool menus!)
                 val touchMajor = event.getTouchMajor(actionIndex)
                 val touchSize = event.getSize(actionIndex)
-                val palmThresholdPx = if (touchInputMode == TouchInputMode.STYLUS) 46f * density else 72f * density
+                val palmThresholdPx = if (touchInputMode == TouchInputMode.STYLUS) 36f * density else 68f * density
                 val isPalmContact = isFingerTouch &&
                     palmRejectionMode != PalmRejectionMode.OFF &&
-                    (touchMajor > palmThresholdPx || touchSize > 0.14f)
+                    (touchMajor > palmThresholdPx || touchSize > 0.11f)
                 if (isPalmContact) {
                     perfMonitor.recordPalmRejection()
                     onPalmRejected?.invoke()
@@ -1211,23 +1226,39 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
                     return true
                 }
 
+                // When a tool popover is open in STYLUS mode, resting a palm/finger on the canvas
+                // MUST NOT close the menu unless it is a clear intentional finger tap (small & not right after stylus).
+                if (isUiOverlayOpen && isFingerTouch && touchInputMode == TouchInputMode.STYLUS && palmRejectionMode != PalmRejectionMode.OFF) {
+                    val stylusRecentlyActive = (System.currentTimeMillis() - lastStylusSeenMs) < 2500L
+                    val looksLikePalm = palmRejectionMode == PalmRejectionMode.STYLUS_ONLY ||
+                        stylusRecentlyActive ||
+                        touchMajor > 26f * density ||
+                        touchSize > 0.08f
+                    if (looksLikePalm) {
+                        perfMonitor.recordPalmRejection()
+                        onPalmRejected?.invoke()
+                        perfMonitor.recordTouchEvent(System.nanoTime() - touchStartNs, event.eventTime)
+                        return true
+                    }
+                }
+
                 if (touchInputMode == TouchInputMode.NAVIGATION ||
                     (touchInputMode == TouchInputMode.STYLUS && isFingerTouch)
                 ) {
-                    // In STYLUS_ONLY palm rejection, block 1-finger panning completely so a resting palm
-                    // can NEVER drift the canvas (2-finger pan/zoom still works cleanly!).
+                    // In STYLUS_ONLY palm rejection, block 1-finger panning AND do not dismiss menus on palm contact
                     if (touchInputMode == TouchInputMode.STYLUS && palmRejectionMode == PalmRejectionMode.STYLUS_ONLY) {
                         perfMonitor.recordPalmRejection()
                         onPalmRejected?.invoke()
                         perfMonitor.recordTouchEvent(System.nanoTime() - touchStartNs, event.eventTime)
                         return true
                     }
-                    // In SMART mode, suppress accidental palm contact for 1.5s after stylus activity
-                    val stylusRecentlyActive = isFingerTouch && (System.currentTimeMillis() - lastStylusSeenMs) < 1500L
+                    // In SMART mode, suppress accidental palm contact for 1.8s after stylus activity
+                    val stylusRecentlyActive = isFingerTouch && (System.currentTimeMillis() - lastStylusSeenMs) < 1800L
                     if (stylusRecentlyActive && touchInputMode == TouchInputMode.STYLUS && palmRejectionMode != PalmRejectionMode.OFF) {
                         perfMonitor.recordPalmRejection()
                         onPalmRejected?.invoke()
                     } else {
+                        if (isUiOverlayOpen) onCanvasInteractStart?.invoke()
                         isSingleFingerPanning = true
                         singlePanThresholdCrossed = (touchInputMode == TouchInputMode.NAVIGATION)
                         preSinglePanX = panX
@@ -1239,6 +1270,7 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
                         lastSinglePanY = singlePanStartY
                         (activeBackend as? BigmeNativeSurfaceBackend)?.setPenModeActive(false)
                         activePointerId = pointerId
+                        activePointerIsStylus = false
                     }
                     perfMonitor.recordTouchEvent(System.nanoTime() - touchStartNs, event.eventTime)
                     return true
@@ -1251,126 +1283,39 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
                     return true
                 }
 
-                val isBarrelEraser = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
-                val effectiveTool = when {
-                    toolType == MotionEvent.TOOL_TYPE_ERASER || isBarrelEraser -> DrawingTool.ERASER
-                    else -> activeTool
+                if (isUiOverlayOpen && (isStylusOrEraser || !isFingerTouch || palmRejectionMode == PalmRejectionMode.OFF)) {
+                    onCanvasInteractStart?.invoke()
                 }
-
-                val worldX = screenToWorldX(event.getX(actionIndex))
-                val worldY = screenToWorldY(event.getY(actionIndex))
-                val now = event.eventTime
-
-                // Prevent drawing outside the exportable paper sheet area when zoomed out
-                if ((effectiveTool == DrawingTool.PEN || effectiveTool == DrawingTool.HIGHLIGHTER || effectiveTool == DrawingTool.BRUSH)) {
-                    if (!isInsidePageBounds(worldX, worldY)) {
-                        activePointerId = MotionEvent.INVALID_POINTER_ID
-                        perfMonitor.recordTouchEvent(System.nanoTime() - touchStartNs, event.eventTime)
-                        return true
-                    }
-                    if (!isActiveLayerEditable()) {
-                        activePointerId = MotionEvent.INVALID_POINTER_ID
-                        onActiveLayerBlocked?.invoke()
-                        perfMonitor.recordTouchEvent(System.nanoTime() - touchStartNs, event.eventTime)
-                        return true
-                    }
-                }
-
-                activePointerId = pointerId
-                activeEffectiveTool = effectiveTool
-
-                when (effectiveTool) {
-                    DrawingTool.PEN, DrawingTool.HIGHLIGHTER, DrawingTool.BRUSH -> {
-                        perfMonitor.setWritingActive(true)
-                        ensureMotionPredictor()?.record(event)
-                        isDrawing = true
-                        isDaemonStrokeActive = false
-                        strokeStartTimeMs = now
-                        strokeTravelWorld = 0f
-                        currentPredictedPoint = null
-                        lastTransientRectScreen = null
-                        activePoints.clear()
-                        activeRawPoints.clear()
-                        cache.clearActiveLayer()
-
-                        val isStylus = toolType == MotionEvent.TOOL_TYPE_STYLUS
-                        val clampedWx = worldX.coerceIn(0f, effectivePageWidth())
-                        val clampedWy = worldY.coerceIn(0f, effectivePageHeight())
-                        val startTilt = event.getAxisValue(MotionEvent.AXIS_TILT, actionIndex)
-                        val startOrient = event.getAxisValue(MotionEvent.AXIS_ORIENTATION, actionIndex)
-                        val firstPoint = smoother.reset(
-                            startWorldX = clampedWx,
-                            startWorldY = clampedWy,
-                            rawPressure = event.getPressure(actionIndex),
-                            timestampMs = now,
-                            isStylus = isStylus
-                        ).copy(tilt = startTilt, orientation = startOrient, timestampMs = now)
-                        activePoints.add(firstPoint)
-                        activeRawPoints.add(StrokePoint(clampedWx, clampedWy, firstPoint.pressure, startTilt, startOrient, now))
-
-                        val command = buildDrawCommand(
-                            previousCount = 0,
-                            previousEraseRect = null,
-                            predicted = null
-                        )
-                        val dirty = computeScreenRectForPoints(listOf(firstPoint), null)
-                        activeBackend?.renderWetIncrement(command, dirty.toIntRect(reusableDirtyRect))
-                    }
-                    DrawingTool.ERASER -> {
-                        if (eraserMode == EraserMode.LASSO_AREA) {
-                            eraserLassoWorldPoints.clear()
-                            eraserLassoWorldPoints.add(StrokePoint(worldX, worldY))
-                            eraserCursorWorld = null
-                        } else {
-                            eraserCursorWorld = Offset(worldX, worldY)
-                            lastEraserWorld = Offset(worldX, worldY)
-                            hasErasedInCurrentGesture = false
-                            workingPartialStrokes = null
-                            eraseSegment(worldX, worldY, worldX, worldY)
-                        }
-                        activeBackend?.requestMultiBufferRedraw()
-                    }
-                    DrawingTool.SELECTOR -> {
-                        val selectedList = strokes.filter { it.id in selectedStrokeIds }
-                        val selectedBounds = computeCombinedBounds(selectedList)
-                        val hitImage = pageImages.asReversed().firstOrNull { img ->
-                            isLayerEditable(img.layerId) && img.bounds().contains(worldX, worldY)
-                        }
-                        if (selectedBounds != null && selectedBounds.contains(worldX, worldY)) {
-                            isDraggingSelection = true
-                            isDraggingImage = false
-                            lastSelectionDragWorld = Offset(worldX, worldY)
-                            localSelectionDragOffset = Offset.Zero
-                        } else if (hitImage != null) {
-                            isDraggingImage = true
-                            isDraggingSelection = false
-                            lastSelectionDragWorld = Offset(worldX, worldY)
-                            localSelectionDragOffset = Offset.Zero
-                            if (hitImage.id != selectedImageId) {
-                                onImageSelected?.invoke(hitImage.id)
-                            }
-                        } else {
-                            isDraggingSelection = false
-                            isDraggingImage = false
-                            if (selectedImageId != null) {
-                                onImageSelected?.invoke(null)
-                            }
-                            lassoWorldPoints.clear()
-                            rectStartWorld = null
-                            rectEndWorld = null
-                            if (selectionMode == SelectionMode.LASSO) {
-                                lassoWorldPoints.add(StrokePoint(worldX, worldY))
-                            } else {
-                                rectStartWorld = Offset(worldX, worldY)
-                                rectEndWorld = Offset(worldX, worldY)
-                            }
-                        }
-                        activeBackend?.requestMultiBufferRedraw()
-                    }
-                }
+                beginToolPointerDown(event, actionIndex, pointerId, toolType)
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
+                val ptrTool = event.getToolType(actionIndex)
+                val ptrIsStylus = ptrTool == MotionEvent.TOOL_TYPE_STYLUS || ptrTool == MotionEvent.TOOL_TYPE_ERASER
+                // CRITICAL FOR E-INK: If the user's palm is already resting on the screen (pointer 0)
+                // and the stylus touches down (pointer 1 -> ACTION_POINTER_DOWN), start writing immediately!
+                if (ptrIsStylus && !isDrawing) {
+                    requestUnbufferedDispatch(event)
+                    rollbackAccidentalPalmPanIfRecent(maxWindowMs = 1200L)
+                    if (isPanZooming) {
+                        isPanZooming = false
+                        panPointer0Id = MotionEvent.INVALID_POINTER_ID
+                        panPointer1Id = MotionEvent.INVALID_POINTER_ID
+                    }
+                    if (isUiOverlayOpen) onCanvasInteractStart?.invoke()
+                    beginToolPointerDown(event, actionIndex, pointerId, ptrTool)
+                    perfMonitor.recordTouchEvent(System.nanoTime() - touchStartNs, event.eventTime)
+                    return true
+                }
+
+                // Never let a resting palm/finger interrupt an active stylus stroke
+                if (isDrawing && activePointerIsStylus) {
+                    perfMonitor.recordPalmRejection()
+                    onPalmRejected?.invoke()
+                    perfMonitor.recordTouchEvent(System.nanoTime() - touchStartNs, event.eventTime)
+                    return true
+                }
+
                 if (event.pointerCount == 2 && canStartTwoFingerPanZoom(event)) {
                     val shouldStartPinch = isSingleFingerPanning ||
                         !isDrawing ||
@@ -1399,8 +1344,9 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
             }
 
             MotionEvent.ACTION_MOVE -> {
-                if (isEventCanceledFlagSet(event)) {
+                if (isEventCanceledFlagSet(event) && !(isDrawing && activePointerIsStylus)) {
                     val wasDrawing = isDrawing
+                    rollbackAccidentalPalmPanIfRecent()
                     cancelActiveWork()
                     perfMonitor.recordPalmRejection()
                     onPalmRejected?.invoke()
@@ -1511,10 +1457,12 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
 
                             val dirtyRectF = computeScreenRectForPoints(command.realBatchPoints, previousErase)
                             if (newTransientRect != null) dirtyRectF.union(newTransientRect)
+                            val dirtyInt = dirtyRectF.toIntRect(reusableDirtyRect)
+                            cache.markActiveDirty(dirtyInt)
 
                             activeBackend?.renderWetIncrement(
                                 command = command,
-                                dirtyScreenRect = dirtyRectF.toIntRect(reusableDirtyRect)
+                                dirtyScreenRect = dirtyInt
                             )
                         }
                     }
@@ -1595,8 +1543,9 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
 
             MotionEvent.ACTION_POINTER_UP -> {
                 if (isEventCanceledFlagSet(event)) {
-                    if (pointerId == activePointerId) {
+                    if (pointerId == activePointerId && !(isDrawing && activePointerIsStylus)) {
                         val wasDrawing = isDrawing
+                        rollbackAccidentalPalmPanIfRecent()
                         cancelActiveWork()
                         perfMonitor.recordPalmRejection()
                         onPalmRejected?.invoke()
@@ -1611,6 +1560,7 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
                         val remainingIdx = if (actionIndex == 0) 1 else 0
                         if (remainingIdx < event.pointerCount &&
                             (touchInputMode == TouchInputMode.STYLUS || touchInputMode == TouchInputMode.NAVIGATION) &&
+                            palmRejectionMode != PalmRejectionMode.STYLUS_ONLY &&
                             event.getToolType(remainingIdx) == MotionEvent.TOOL_TYPE_FINGER
                         ) {
                             // Seamlessly transition from 2-finger pinch to 1-finger pan on the remaining finger
@@ -1619,6 +1569,7 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
                             panPointer1Id = MotionEvent.INVALID_POINTER_ID
                             isSingleFingerPanning = true
                             activePointerId = event.getPointerId(remainingIdx)
+                            activePointerIsStylus = false
                             lastSinglePanX = event.getX(remainingIdx)
                             lastSinglePanY = event.getY(remainingIdx)
                             onViewportChanged?.invoke(zoomScale, Offset(panX, panY))
@@ -1631,13 +1582,20 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
                 }
 
                 if (pointerId == activePointerId) {
+                    if (isDrawing && (activeEffectiveTool == DrawingTool.PEN ||
+                            activeEffectiveTool == DrawingTool.HIGHLIGHTER ||
+                            activeEffectiveTool == DrawingTool.BRUSH)
+                    ) {
+                        processLiftoffSample(event, actionIndex)
+                    }
                     commitActiveGesture()
                 }
             }
 
             MotionEvent.ACTION_UP -> {
-                if (isEventCanceledFlagSet(event)) {
+                if (isEventCanceledFlagSet(event) && !(isDrawing && activePointerIsStylus)) {
                     val wasDrawing = isDrawing
+                    rollbackAccidentalPalmPanIfRecent()
                     cancelActiveWork()
                     perfMonitor.recordPalmRejection()
                     onPalmRejected?.invoke()
@@ -1659,23 +1617,14 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
                     ) {
                         val idx = event.findPointerIndex(activePointerId)
                         if (idx >= 0) {
-                            processInkSample(
-                                screenX = event.getX(idx),
-                                screenY = event.getY(idx),
-                                rawPressure = event.getPressure(idx),
-                                sampleTimeMs = event.eventTime,
-                                isStylus = event.getToolType(idx) == MotionEvent.TOOL_TYPE_STYLUS,
-                                forceInclude = true,
-                                tilt = event.getAxisValue(MotionEvent.AXIS_TILT, idx),
-                                orientation = event.getAxisValue(MotionEvent.AXIS_ORIENTATION, idx)
-                            )
+                            processLiftoffSample(event, idx)
                         }
                     }
                     commitActiveGesture()
-                } else {
-                    val wasDrawing = isDrawing
+                } else if (isDrawing) {
+                    // Unrelated finger lifted while stroke wasn't bound to it
                     cancelActiveWork()
-                    if (wasDrawing) activeBackend?.cancelWetStroke() else activeBackend?.requestMultiBufferRedraw()
+                    activeBackend?.cancelWetStroke()
                 }
             }
 
@@ -1684,6 +1633,7 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
                     finishPanZoom()
                 } else {
                     val wasDrawing = isDrawing
+                    rollbackAccidentalPalmPanIfRecent()
                     cancelActiveWork()
                     perfMonitor.recordPalmRejection()
                     onPalmRejected?.invoke()
@@ -1694,6 +1644,174 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
 
         perfMonitor.recordTouchEvent(System.nanoTime() - touchStartNs, event.eventTime)
         return true
+    }
+
+    private fun beginToolPointerDown(
+        event: MotionEvent,
+        pointerIndex: Int,
+        pointerId: Int,
+        toolType: Int
+    ) {
+        val isBarrelEraser = (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
+        val effectiveTool = when {
+            toolType == MotionEvent.TOOL_TYPE_ERASER || isBarrelEraser -> DrawingTool.ERASER
+            else -> activeTool
+        }
+
+        val screenX = event.getX(pointerIndex)
+        val screenY = event.getY(pointerIndex)
+        val worldX = screenToWorldX(screenX)
+        val worldY = screenToWorldY(screenY)
+        val now = event.eventTime
+
+        // Prevent drawing outside the exportable paper sheet area when zoomed out
+        if (effectiveTool == DrawingTool.PEN || effectiveTool == DrawingTool.HIGHLIGHTER || effectiveTool == DrawingTool.BRUSH) {
+            if (!isInsidePageBounds(worldX, worldY)) {
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                activePointerIsStylus = false
+                return
+            }
+            if (!isActiveLayerEditable()) {
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                activePointerIsStylus = false
+                onActiveLayerBlocked?.invoke()
+                return
+            }
+        }
+
+        activePointerId = pointerId
+        activePointerIsStylus = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
+        activeEffectiveTool = effectiveTool
+
+        when (effectiveTool) {
+            DrawingTool.PEN, DrawingTool.HIGHLIGHTER, DrawingTool.BRUSH -> {
+                perfMonitor.setWritingActive(true)
+                if (!capabilities.isBigmeDevice) ensureMotionPredictor()?.record(event)
+                isDrawing = true
+                isDaemonStrokeActive = false
+                strokeStartTimeMs = now
+                strokeTravelWorld = 0f
+                currentPredictedPoint = null
+                lastTransientRectScreen = null
+                activePoints.clear()
+                activeRawPoints.clear()
+                cache.clearActiveLayer()
+
+                val isStylus = toolType == MotionEvent.TOOL_TYPE_STYLUS
+                val clampedWx = worldX.coerceIn(0f, effectivePageWidth())
+                val clampedWy = worldY.coerceIn(0f, effectivePageHeight())
+                val startTilt = event.getAxisValue(MotionEvent.AXIS_TILT, pointerIndex)
+                val startOrient = event.getAxisValue(MotionEvent.AXIS_ORIENTATION, pointerIndex)
+                val firstPoint = smoother.reset(
+                    startWorldX = clampedWx,
+                    startWorldY = clampedWy,
+                    rawPressure = event.getPressure(pointerIndex),
+                    timestampMs = now,
+                    isStylus = isStylus
+                ).copy(tilt = startTilt, orientation = startOrient, timestampMs = now)
+                activePoints.add(firstPoint)
+                activeRawPoints.add(StrokePoint(clampedWx, clampedWy, firstPoint.pressure, startTilt, startOrient, now))
+
+                // Initialize capacitive spike / liftoff-hook guard for this stroke
+                lastAcceptedScreenX = screenX
+                lastAcceptedScreenY = screenY
+                lastAcceptedSampleMs = now
+                avgStylusStepDp = 0f
+                acceptedSampleCount = 1
+                pendingSpikeScreenX = Float.NaN
+                pendingSpikeScreenY = Float.NaN
+
+                val command = buildDrawCommand(
+                    previousCount = 0,
+                    previousEraseRect = null,
+                    predicted = null
+                )
+                val dirty = computeScreenRectForPoints(listOf(firstPoint), null)
+                val dirtyInt = dirty.toIntRect(reusableDirtyRect)
+                cache.markActiveDirty(dirtyInt)
+                activeBackend?.renderWetIncrement(command, dirtyInt)
+            }
+            DrawingTool.ERASER -> {
+                if (eraserMode == EraserMode.LASSO_AREA) {
+                    eraserLassoWorldPoints.clear()
+                    eraserLassoWorldPoints.add(StrokePoint(worldX, worldY))
+                    eraserCursorWorld = null
+                } else {
+                    eraserCursorWorld = Offset(worldX, worldY)
+                    lastEraserWorld = Offset(worldX, worldY)
+                    hasErasedInCurrentGesture = false
+                    workingPartialStrokes = null
+                    eraseSegment(worldX, worldY, worldX, worldY)
+                }
+                activeBackend?.requestMultiBufferRedraw()
+            }
+            DrawingTool.SELECTOR -> {
+                val selectedList = strokes.filter { it.id in selectedStrokeIds }
+                val selectedBounds = computeCombinedBounds(selectedList)
+                val hitImage = pageImages.asReversed().firstOrNull { img ->
+                    isLayerEditable(img.layerId) && img.bounds().contains(worldX, worldY)
+                }
+                if (selectedBounds != null && selectedBounds.contains(worldX, worldY)) {
+                    isDraggingSelection = true
+                    isDraggingImage = false
+                    lastSelectionDragWorld = Offset(worldX, worldY)
+                    localSelectionDragOffset = Offset.Zero
+                } else if (hitImage != null) {
+                    isDraggingImage = true
+                    isDraggingSelection = false
+                    lastSelectionDragWorld = Offset(worldX, worldY)
+                    localSelectionDragOffset = Offset.Zero
+                    if (hitImage.id != selectedImageId) {
+                        onImageSelected?.invoke(hitImage.id)
+                    }
+                } else {
+                    isDraggingSelection = false
+                    isDraggingImage = false
+                    if (selectedImageId != null) {
+                        onImageSelected?.invoke(null)
+                    }
+                    lassoWorldPoints.clear()
+                    rectStartWorld = null
+                    rectEndWorld = null
+                    if (selectionMode == SelectionMode.LASSO) {
+                        lassoWorldPoints.add(StrokePoint(worldX, worldY))
+                    } else {
+                        rectStartWorld = Offset(worldX, worldY)
+                        rectEndWorld = Offset(worldX, worldY)
+                    }
+                }
+                activeBackend?.requestMultiBufferRedraw()
+            }
+        }
+    }
+
+    /**
+     * Guards against the classic active-capacitive liftoff hook (where breaking glass contact
+     * emits a low-pressure jump 10–40dp sideways on ACTION_UP / ACTION_POINTER_UP).
+     */
+    private fun processLiftoffSample(event: MotionEvent, idx: Int) {
+        val sx = event.getX(idx)
+        val sy = event.getY(idx)
+        val rawP = event.getPressure(idx)
+        val isStylus = event.getToolType(idx) == MotionEvent.TOOL_TYPE_STYLUS
+        val jumpDp = hypot(sx - lastAcceptedScreenX, sy - lastAcceptedScreenY) / density.coerceAtLeast(0.5f)
+        if (isStylus && acceptedSampleCount >= 2) {
+            val isLowPressureHook = jumpDp > 8f && rawP <= 0.08f
+            val isSuddenLiftoffJump = jumpDp > max(16f, avgStylusStepDp * 4.5f)
+            if (isLowPressureHook || isSuddenLiftoffJump) {
+                return // Discard glitched capacitive liftoff hook!
+            }
+        }
+        processInkSample(
+            screenX = sx,
+            screenY = sy,
+            rawPressure = rawP,
+            sampleTimeMs = event.eventTime,
+            isStylus = isStylus,
+            forceInclude = true,
+            tilt = event.getAxisValue(MotionEvent.AXIS_TILT, idx),
+            orientation = event.getAxisValue(MotionEvent.AXIS_ORIENTATION, idx)
+        )
     }
 
     private fun isEventCanceledFlagSet(event: MotionEvent): Boolean {
@@ -1711,6 +1829,58 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
         tilt: Float = 0f,
         orientation: Float = 0f
     ) {
+        if (!screenX.isFinite() || !screenY.isFinite()) return
+
+        // 2-sample confirmation guard against active-capacitive single-frame coupling spikes
+        // ("líneas raras" shooting out toward the resting palm and snapping back 4ms later).
+        if (isStylus && !forceInclude && acceptedSampleCount >= 2) {
+            val safeDensity = density.coerceAtLeast(0.5f)
+            val stepDp = hypot(screenX - lastAcceptedScreenX, screenY - lastAcceptedScreenY) / safeDensity
+            val dtMs = (sampleTimeMs - lastAcceptedSampleMs).coerceAtLeast(1L)
+            if (!pendingSpikeScreenX.isNaN()) {
+                val distToPendingDp = hypot(screenX - pendingSpikeScreenX, screenY - pendingSpikeScreenY) / safeDensity
+                val distToLastDp = stepDp
+                if (distToPendingDp < 24f && distToPendingDp < distToLastDp) {
+                    // Confirmed real fast flick! Commit the held sample first, then continue with current.
+                    val px = pendingSpikeScreenX
+                    val py = pendingSpikeScreenY
+                    val pp = pendingSpikePressure
+                    val pt = pendingSpikeTimeMs
+                    val ptilt = pendingSpikeTilt
+                    val porient = pendingSpikeOrient
+                    pendingSpikeScreenX = Float.NaN
+                    pendingSpikeScreenY = Float.NaN
+                    commitFilteredSample(px, py, pp, pt, isStylus, false, ptilt, porient)
+                } else {
+                    // Snapped back near the real nib -> discard the stray electrical spike!
+                    pendingSpikeScreenX = Float.NaN
+                    pendingSpikeScreenY = Float.NaN
+                }
+            } else if (stepDp > 28f && dtMs < 20L && avgStylusStepDp < 9f) {
+                // Hold suspicious instantaneous jump for 1 sample confirmation (zero lag on normal writing)
+                pendingSpikeScreenX = screenX
+                pendingSpikeScreenY = screenY
+                pendingSpikePressure = rawPressure
+                pendingSpikeTimeMs = sampleTimeMs
+                pendingSpikeTilt = tilt
+                pendingSpikeOrient = orientation
+                return
+            }
+        }
+
+        commitFilteredSample(screenX, screenY, rawPressure, sampleTimeMs, isStylus, forceInclude, tilt, orientation)
+    }
+
+    private fun commitFilteredSample(
+        screenX: Float,
+        screenY: Float,
+        rawPressure: Float,
+        sampleTimeMs: Long,
+        isStylus: Boolean,
+        forceInclude: Boolean,
+        tilt: Float,
+        orientation: Float
+    ) {
         val clampedWorldX = screenToWorldX(screenX).coerceIn(0f, effectivePageWidth())
         val clampedWorldY = screenToWorldY(screenY).coerceIn(0f, effectivePageHeight())
         val filtered = smoother.processSample(
@@ -1724,6 +1894,13 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
             stabilizationPercent = activeInkStabilizationPercent(),
             forceInclude = forceInclude
         ) ?: return
+        val stepDp = hypot(screenX - lastAcceptedScreenX, screenY - lastAcceptedScreenY) / density.coerceAtLeast(0.5f)
+        avgStylusStepDp = if (acceptedSampleCount <= 1) stepDp else (avgStylusStepDp * 0.72f + stepDp * 0.28f)
+        acceptedSampleCount++
+        lastAcceptedScreenX = screenX
+        lastAcceptedScreenY = screenY
+        lastAcceptedSampleMs = sampleTimeMs
+
         strokeTravelWorld += filtered.stepDistanceWorld
         activePoints.add(
             filtered.point.copy(
@@ -2157,6 +2334,9 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
         lastSelectionDragWorld = null
         localSelectionDragOffset = Offset.Zero
         activePointerId = MotionEvent.INVALID_POINTER_ID
+        activePointerIsStylus = false
+        pendingSpikeScreenX = Float.NaN
+        pendingSpikeScreenY = Float.NaN
     }
 
     private fun eraseSegment(ax: Float, ay: Float, bx: Float, by: Float) {
