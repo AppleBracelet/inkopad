@@ -531,7 +531,11 @@ fun HighlighterConfigPopover(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                listOf(0.22f to "Suave", 0.35f to "Media", 0.52f to "Intensa").forEach { (op, label) ->
+                listOf(
+                    0.22f to strings.opacitySoft,
+                    0.35f to strings.opacityMedium,
+                    0.52f to strings.opacityStrong
+                ).forEach { (op, label) ->
                     val active = abs(penConfig.highlighterOpacity - op) < 0.05f
                     TapOptionButton(
                         selected = active,
@@ -1228,9 +1232,10 @@ private fun Figura1SpectrumColorPicker(
                         .background(Color(currentColorArgb))
                         .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(4.dp))
                 )
+                val strings = LocalStrings.current
                 val hex = String.format("#%06X", (currentColorArgb.toInt() and 0xFFFFFF))
                 Text(
-                    text = "${activeFamily.label} $hex",
+                    text = "${strings.colorFamilyLabel(activeFamily.id, activeFamily.label)} $hex",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurface
                 )

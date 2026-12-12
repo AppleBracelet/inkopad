@@ -4,12 +4,16 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import com.example.model.AppLanguage
 import com.example.model.AppThemeMode
 import com.example.model.ArtisticBrushStyle
+import com.example.model.CompanionApp
 import com.example.model.EraserMode
 import com.example.model.HighlighterTip
+import com.example.model.InkEngineMode
+import com.example.model.PalmRejectionMode
 import com.example.model.PaperTemplate
 import com.example.model.PenStyle
 import com.example.model.SelectionMode
 import com.example.model.SyncBadgeState
+import com.example.model.TemplateSpacing
 import com.example.model.ToolbarSize
 import com.example.model.TouchInputMode
 
@@ -179,6 +183,73 @@ data class AppStrings(
         TouchInputMode.STYLUS -> "Stylus"
         TouchInputMode.FINGER -> "Finger"
         TouchInputMode.NAVIGATION -> "Pan / Zoom"
+    }
+
+    fun touchModeDesc(mode: TouchInputMode): String = if (!isEnglish) mode.description else when (mode) {
+        TouchInputMode.STYLUS -> "Stylus draws; 1 finger pans and 2 fingers zoom"
+        TouchInputMode.FINGER -> "1 finger draws; 2 fingers pan and zoom"
+        TouchInputMode.NAVIGATION -> "1 finger pans and 2 fingers zoom without drawing"
+    }
+
+    fun palmModeLabel(mode: PalmRejectionMode): String = if (!isEnglish) mode.label else when (mode) {
+        PalmRejectionMode.SMART -> "Smart"
+        PalmRejectionMode.STYLUS_ONLY -> "Stylus Only (Max palm)"
+        PalmRejectionMode.OFF -> "Off"
+    }
+
+    fun palmModeDesc(mode: PalmRejectionMode): String = if (!isEnglish) mode.description else when (mode) {
+        PalmRejectionMode.SMART -> "Rejects palms and blocks accidental drift while/after writing with stylus"
+        PalmRejectionMode.STYLUS_ONLY -> "Draws with stylus only; blocks palm/1-finger drift (2-finger pan/zoom still works)"
+        PalmRejectionMode.OFF -> "Allows drawing freely with finger or stylus"
+    }
+
+    fun inkEngineLabel(mode: InkEngineMode): String = if (!isEnglish) mode.label else when (mode) {
+        InkEngineMode.AUTO -> "Automatic (Recommended)"
+        InkEngineMode.DIRECT_SURFACE -> "Direct Surface (Fast E-Ink)"
+        InkEngineMode.BIGME_NATIVE -> "Bigme Native ION (Experimental)"
+        InkEngineMode.FRONT_BUFFER -> "Android Front-Buffer"
+        InkEngineMode.CANVAS_INCREMENTAL -> "Incremental Canvas (Natural)"
+    }
+
+    fun inkEngineDesc(mode: InkEngineMode): String = if (!isEnglish) {
+        when (mode) {
+            InkEngineMode.AUTO -> "Canvas natural sin parpadeo en Bigme E-Ink · Front-Buffer en Samsung/Android"
+            InkEngineMode.BIGME_NATIVE -> "Canal EPD nativo experimental del fabricante (puede causar parpadeos en menús)"
+            else -> mode.description
+        }
+    } else when (mode) {
+        InkEngineMode.AUTO -> "Natural flicker-free Canvas on Bigme E-Ink · Front-Buffer on Samsung/Android"
+        InkEngineMode.DIRECT_SURFACE -> "Direct SurfaceView with partial clipping for E-Ink hardware"
+        InkEngineMode.BIGME_NATIVE -> "Experimental Bigme ION overlay daemon (may flicker on menus)"
+        InkEngineMode.FRONT_BUFFER -> "GPU Front-Buffer (API 29+, ideal for 60–120 Hz OLED/LCD)"
+        InkEngineMode.CANVAS_INCREMENTAL -> "Natural flicker-free layered Canvas compatible with all devices"
+    }
+
+    fun templateSpacingLabel(spacing: TemplateSpacing): String = if (!isEnglish) spacing.label else when (spacing) {
+        TemplateSpacing.COMPACT -> "Narrow"
+        TemplateSpacing.STANDARD -> "Standard"
+        TemplateSpacing.WIDE -> "Wide"
+        TemplateSpacing.EXTRA_WIDE -> "Extra wide"
+    }
+
+    fun companionLabel(app: CompanionApp): String = if (!isEnglish) app.label else when (app) {
+        CompanionApp.OBSIDIAN -> "Obsidian"
+        CompanionApp.JOPLIN -> "Joplin"
+        CompanionApp.UPNOTE -> "UpNote"
+        CompanionApp.GENERAL -> "Share / File"
+    }
+
+    fun colorFamilyLabel(id: String, fallbackEs: String): String = if (!isEnglish) fallbackEs else when (id) {
+        "neutrals" -> "Grays"
+        "red" -> "Red"
+        "orange" -> "Orange"
+        "yellow" -> "Yellow"
+        "green" -> "Green"
+        "cyan" -> "Cyan"
+        "blue" -> "Blue"
+        "purple" -> "Purple"
+        "pink" -> "Pink"
+        else -> fallbackEs
     }
 }
 

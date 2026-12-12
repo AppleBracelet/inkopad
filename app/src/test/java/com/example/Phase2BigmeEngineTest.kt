@@ -181,4 +181,23 @@ class Phase2BigmeEngineTest {
         assertEquals(0, ballpoint.smoothingPercent)
         assertEquals(0, ballpoint.stabilizationPercent)
     }
+
+    @Test
+    fun holdEndPressure_raisesPinchedTipsWithoutLoweringBody() {
+        val pts = mutableListOf(
+            com.example.model.StrokePoint(0f, 0f, 0.25f),
+            com.example.model.StrokePoint(10f, 0f, 0.40f),
+            com.example.model.StrokePoint(20f, 0f, 0.80f),
+            com.example.model.StrokePoint(30f, 0f, 0.85f),
+            com.example.model.StrokePoint(40f, 0f, 0.82f),
+            com.example.model.StrokePoint(50f, 0f, 0.30f),
+            com.example.model.StrokePoint(60f, 0f, 0.20f)
+        )
+        AdaptiveStrokeSmoother.holdEndPressure(pts, holdCount = 2)
+        assertEquals(0.80f, pts[0].pressure, 0.001f)
+        assertEquals(0.80f, pts[1].pressure, 0.001f)
+        assertEquals(0.85f, pts[3].pressure, 0.001f)
+        assertEquals(0.82f, pts[5].pressure, 0.001f)
+        assertEquals(0.82f, pts[6].pressure, 0.001f)
+    }
 }

@@ -269,19 +269,21 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
         if (capabilities.isRobolectric) return InkBackendType.CANVAS_INCREMENTAL_FALLBACK
         return when (mode) {
             InkEngineMode.AUTO -> when {
-                capabilities.isBigmeDevice && !bigmeAttachFailedThisSession -> InkBackendType.BIGME_EINK_NATIVE
-                capabilities.isBigmeDevice -> InkBackendType.DIRECT_SURFACE_EINK
+                // On Bigme E-Ink devices, default to clean flicker-free IncrementalCanvasBackend
+                // (Android resampled MotionEvent + native View composition: zero HandwrittenClient
+                // distortion, zero menu overlay glitches, and zero triple-buffer brush flicker).
+                capabilities.isBigmeDevice -> InkBackendType.CANVAS_INCREMENTAL_FALLBACK
                 capabilities.supportsFrontBuffer -> InkBackendType.FRONT_BUFFERED_ANDROID
-                else -> InkBackendType.DIRECT_SURFACE_EINK
+                else -> InkBackendType.CANVAS_INCREMENTAL_FALLBACK
             }
             InkEngineMode.DIRECT_SURFACE -> InkBackendType.DIRECT_SURFACE_EINK
             InkEngineMode.BIGME_NATIVE -> {
                 if (!bigmeAttachFailedThisSession) InkBackendType.BIGME_EINK_NATIVE
-                else InkBackendType.DIRECT_SURFACE_EINK
+                else InkBackendType.CANVAS_INCREMENTAL_FALLBACK
             }
             InkEngineMode.FRONT_BUFFER -> {
                 if (capabilities.supportsFrontBuffer) InkBackendType.FRONT_BUFFERED_ANDROID
-                else InkBackendType.DIRECT_SURFACE_EINK
+                else InkBackendType.CANVAS_INCREMENTAL_FALLBACK
             }
             InkEngineMode.CANVAS_INCREMENTAL -> InkBackendType.CANVAS_INCREMENTAL_FALLBACK
         }
@@ -780,36 +782,41 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
                     if (activePoints.size >= 2) {
                         val prev = activePoints[activePoints.size - 2]
                         val last = activePoints[activePoints.size - 1]
-                        canvas.save()
-                        canvas.translate(panX, panY)
-                        canvas.scale(zoomScale, zoomScale)
-                        uiStrokeRenderer.drawTailSegment(
-                            canvas = canvas,
-                            prev = prev,
-                            end = last,
-                            colorArgb = activeInkColorArgb(),
-                            widthDp = activeInkWidthDp(),
-                            usePressure = activeInkUsePressure(),
-                            penStyle = activeInkPenStyle(),
-                            nibAngleDeg = nibAngleDeg,
-                            density = density,
-                            opacity = activeInkOpacity()
-                        )
-                        currentPredictedPoint?.let { predicted ->
-                            uiStrokeRenderer.drawDirectTail(
-                                canvas = canvas,
-                                start = last,
-                                end = predicted,
-                                colorArgb = activeInkColorArgb(),
-                                widthDp = activeInkWidthDp(),
-                                usePressure = activeInkUsePressure(),
-                                penStyle = activeInkPenStyle(),
-                                nibAngleDeg = nibAngleDeg,
-                                density = density,
-                                opacity = activeInkOpacity()
-                            )
+                        val needsTail = activeInkSmoothingPercent() > 0 || activeInkPenStyle() != PenStyle.PEN
+                        if (needsTail || currentPredictedPoint != null) {
+                            canvas.save()
+                            canvas.translate(panX, panY)
+                            canvas.scale(zoomScale, zoomScale)
+                            if (needsTail) {
+                                uiStrokeRenderer.drawTailSegment(
+                                    canvas = canvas,
+                                    prev = prev,
+                                    end = last,
+                                    colorArgb = activeInkColorArgb(),
+                                    widthDp = activeInkWidthDp(),
+                                    usePressure = activeInkUsePressure(),
+                                    penStyle = activeInkPenStyle(),
+                                    nibAngleDeg = nibAngleDeg,
+                                    density = density,
+                                    opacity = activeInkOpacity()
+                                )
+                            }
+                            currentPredictedPoint?.let { predicted ->
+                                uiStrokeRenderer.drawDirectTail(
+                                    canvas = canvas,
+                                    start = last,
+                                    end = predicted,
+                                    colorArgb = activeInkColorArgb(),
+                                    widthDp = activeInkWidthDp(),
+                                    usePressure = activeInkUsePressure(),
+                                    penStyle = activeInkPenStyle(),
+                                    nibAngleDeg = nibAngleDeg,
+                                    density = density,
+                                    opacity = activeInkOpacity()
+                                )
+                            }
+                            canvas.restore()
                         }
-                        canvas.restore()
                     }
                     canvas.restore()
                 }
@@ -993,36 +1000,41 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
                     if (activePoints.size >= 2) {
                         val prev = activePoints[activePoints.size - 2]
                         val last = activePoints[activePoints.size - 1]
-                        canvas.save()
-                        canvas.translate(panX, panY)
-                        canvas.scale(zoomScale, zoomScale)
-                        uiStrokeRenderer.drawTailSegment(
-                            canvas = canvas,
-                            prev = prev,
-                            end = last,
-                            colorArgb = activeInkColorArgb(),
-                            widthDp = activeInkWidthDp(),
-                            usePressure = activeInkUsePressure(),
-                            penStyle = activeInkPenStyle(),
-                            nibAngleDeg = nibAngleDeg,
-                            density = density,
-                            opacity = activeInkOpacity()
-                        )
-                        currentPredictedPoint?.let { predicted ->
-                            uiStrokeRenderer.drawDirectTail(
-                                canvas = canvas,
-                                start = last,
-                                end = predicted,
-                                colorArgb = activeInkColorArgb(),
-                                widthDp = activeInkWidthDp(),
-                                usePressure = activeInkUsePressure(),
-                                penStyle = activeInkPenStyle(),
-                                nibAngleDeg = nibAngleDeg,
-                                density = density,
-                                opacity = activeInkOpacity()
-                            )
+                        val needsTail = activeInkSmoothingPercent() > 0 || activeInkPenStyle() != PenStyle.PEN
+                        if (needsTail || currentPredictedPoint != null) {
+                            canvas.save()
+                            canvas.translate(panX, panY)
+                            canvas.scale(zoomScale, zoomScale)
+                            if (needsTail) {
+                                uiStrokeRenderer.drawTailSegment(
+                                    canvas = canvas,
+                                    prev = prev,
+                                    end = last,
+                                    colorArgb = activeInkColorArgb(),
+                                    widthDp = activeInkWidthDp(),
+                                    usePressure = activeInkUsePressure(),
+                                    penStyle = activeInkPenStyle(),
+                                    nibAngleDeg = nibAngleDeg,
+                                    density = density,
+                                    opacity = activeInkOpacity()
+                                )
+                            }
+                            currentPredictedPoint?.let { predicted ->
+                                uiStrokeRenderer.drawDirectTail(
+                                    canvas = canvas,
+                                    start = last,
+                                    end = predicted,
+                                    colorArgb = activeInkColorArgb(),
+                                    widthDp = activeInkWidthDp(),
+                                    usePressure = activeInkUsePressure(),
+                                    penStyle = activeInkPenStyle(),
+                                    nibAngleDeg = nibAngleDeg,
+                                    density = density,
+                                    opacity = activeInkOpacity()
+                                )
+                            }
+                            canvas.restore()
                         }
-                        canvas.restore()
                     }
                     canvas.restore()
                 }
@@ -1469,7 +1481,8 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
                             orientation = event.getAxisValue(MotionEvent.AXIS_ORIENTATION, idx)
                         )
 
-                        val predicted = if (motionPredictionEnabled && activePoints.size >= 2) {
+                        // Skip transient motion prediction on E-Ink displays to avoid phantom tip ghosting on corners
+                        val predicted = if (motionPredictionEnabled && !capabilities.isBigmeDevice && activePoints.size >= 2) {
                             computeSafePredictedPoint(activePoints.last(), activePointerId)
                         } else {
                             null
@@ -2005,6 +2018,10 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
         val isHigh = activeEffectiveTool == DrawingTool.HIGHLIGHTER
         val isBrush = activeEffectiveTool == DrawingTool.BRUSH
         val isBrushHighlighter = isBrush && activeBrushPreset.kind == BrushKind.HIGHLIGHTER
+        // Hold pen-down/pen-up pressure floor for standard Pen so letter ends stay full & natural
+        if (!isHigh && !isBrush && activeInkPenStyle() == PenStyle.PEN && activeInkUsePressure()) {
+            AdaptiveStrokeSmoother.holdEndPressure(activePoints, holdCount = 3)
+        }
         val brushSnap = if (isBrush) {
             activeBrushPreset.copy(
                 colorArgb = brushColorArgb,

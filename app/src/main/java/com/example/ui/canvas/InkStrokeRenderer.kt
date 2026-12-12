@@ -498,6 +498,37 @@ class InkStrokeRenderer {
         val colorInt = applyOpacity(colorArgb, opacity)
         val baseWidthPx = widthDp * density
 
+        // 0% smoothing exact polyline fast path for standard Pen: matches final drawStroke()
+        // pixel-for-pixel so wet ink NEVER shifts or pops when lifting the stylus.
+        if (smoothingPercent <= 0 && penStyle == PenStyle.PEN) {
+            strokePaint.color = colorInt
+            strokePaint.strokeCap = Paint.Cap.ROUND
+            strokePaint.strokeJoin = Paint.Join.ROUND
+            for (c in (previousTotalCount + 1)..newTotalCount) {
+                if (c == 1) {
+                    val p = batchPoints[0]
+                    drawSingleDot(
+                        canvas = canvas,
+                        x = p.x,
+                        y = p.y,
+                        pressure = p.pressure,
+                        colorInt = colorInt,
+                        baseWidthPx = baseWidthPx,
+                        usePressure = usePressure,
+                        penStyle = penStyle,
+                        nibAngleDeg = nibAngleDeg
+                    )
+                } else {
+                    val a = batchPoints[c - 2 - baseIndex]
+                    val b = batchPoints[c - 1 - baseIndex]
+                    val avgP = (a.pressure + b.pressure) * 0.5f
+                    strokePaint.strokeWidth = (baseWidthPx * inkWeightFactor(avgP, usePressure)).coerceAtLeast(1.2f)
+                    canvas.drawLine(a.x, a.y, b.x, b.y, strokePaint)
+                }
+            }
+            return
+        }
+
         for (c in (previousTotalCount + 1)..newTotalCount) {
             when (c) {
                 1 -> {

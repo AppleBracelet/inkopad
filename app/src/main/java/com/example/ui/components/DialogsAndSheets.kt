@@ -375,7 +375,13 @@ fun ApproveEmbedDialog(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = if (hasObsidianVaultLinked) {
+                                text = if (strings.isEnglish) {
+                                    if (hasObsidianVaultLinked) {
+                                        "The original file in your Obsidian folder will be updated in place without duplicates."
+                                    } else {
+                                        "Editing external file: link your Obsidian folder once to overwrite the original file in place."
+                                    }
+                                } else if (hasObsidianVaultLinked) {
                                     "Se actualizará el archivo original en tu carpeta de Obsidian sin crear copias duplicadas."
                                 } else {
                                     "Editando archivo externo: vincula tu carpeta de Obsidian una sola vez para sobrescribir el archivo original sin duplicarlo."
@@ -418,11 +424,20 @@ fun ApproveEmbedDialog(
                         CompanionApp.entries.forEach { app ->
                             val selected = app == selectedTarget
                             val installed = isAppInstalled(app.packageName)
-                            val subtitle = when (app) {
-                                CompanionApp.OBSIDIAN -> if (hasObsidianVaultLinked) "Bóveda vinculada · guarda y actualiza sin duplicar" else if (installed) "Instalada · vincula tu carpeta para actualizar sin duplicar" else "Compartir PNG o copiar enlace"
-                                CompanionApp.JOPLIN -> if (installed) "Instalada · compartir/pegar" else "Enviar PNG o copiar al portapapeles"
-                                CompanionApp.UPNOTE -> if (installed) "Instalada · compartir/pegar" else "Enviar PNG o copiar al portapapeles"
-                                CompanionApp.GENERAL -> "Guardar PNG editable y compartir"
+                            val subtitle = if (strings.isEnglish) {
+                                when (app) {
+                                    CompanionApp.OBSIDIAN -> if (hasObsidianVaultLinked) "Vault linked · saves & updates without duplicates" else if (installed) "Installed · link your vault to update in place" else "Share PNG or copy link"
+                                    CompanionApp.JOPLIN -> if (installed) "Installed · share/paste" else "Send PNG or copy to clipboard"
+                                    CompanionApp.UPNOTE -> if (installed) "Installed · share/paste" else "Send PNG or copy to clipboard"
+                                    CompanionApp.GENERAL -> "Save editable PNG and share"
+                                }
+                            } else {
+                                when (app) {
+                                    CompanionApp.OBSIDIAN -> if (hasObsidianVaultLinked) "Bóveda vinculada · guarda y actualiza sin duplicar" else if (installed) "Instalada · vincula tu carpeta para actualizar sin duplicar" else "Compartir PNG o copiar enlace"
+                                    CompanionApp.JOPLIN -> if (installed) "Instalada · compartir/pegar" else "Enviar PNG o copiar al portapapeles"
+                                    CompanionApp.UPNOTE -> if (installed) "Instalada · compartir/pegar" else "Enviar PNG o copiar al portapapeles"
+                                    CompanionApp.GENERAL -> "Guardar PNG editable y compartir"
+                                }
                             }
                             Surface(
                                 modifier = Modifier
@@ -444,7 +459,7 @@ fun ApproveEmbedDialog(
                             ) {
                                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                                     Text(
-                                        text = app.label,
+                                        text = strings.companionLabel(app),
                                         style = MaterialTheme.typography.labelLarge,
                                         color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                                     )
@@ -548,8 +563,8 @@ fun ApproveEmbedDialog(
                         when {
                             isExternalEditSession -> strings.saveChangesAction
                             selectedTarget == CompanionApp.OBSIDIAN && hasObsidianVaultLinked -> strings.saveToObsidianAndCopy
-                            strings.isEnglish -> "Embed in ${selectedTarget.label}"
-                            else -> "Incrustar en ${selectedTarget.label}"
+                            strings.isEnglish -> "Embed in ${strings.companionLabel(selectedTarget)}"
+                            else -> "Incrustar en ${strings.companionLabel(selectedTarget)}"
                         }
                     )
                 }
@@ -1108,7 +1123,7 @@ fun LibraryAndSettingsSheet(
                                         color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = mode.description,
+                                        text = strings.touchModeDesc(mode),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1159,12 +1174,12 @@ fun LibraryAndSettingsSheet(
                             ) {
                                 Column(modifier = Modifier.padding(10.dp)) {
                                     Text(
-                                        text = mode.label,
+                                        text = strings.palmModeLabel(mode),
                                         style = MaterialTheme.typography.labelLarge,
                                         color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = mode.description,
+                                        text = strings.palmModeDesc(mode),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1174,8 +1189,8 @@ fun LibraryAndSettingsSheet(
                     }
 
                     SettingToggleRow(
-                        title = "Sensibilidad a la presión del stylus",
-                        subtitle = "Modula el grosor del trazo según la presión del lápiz",
+                        title = if (strings.isEnglish) "Stylus pressure sensitivity" else "Sensibilidad a la presión del stylus",
+                        subtitle = if (strings.isEnglish) "Modulates stroke thickness according to pen pressure" else "Modula el grosor del trazo según la presión del lápiz",
                         checked = preferences.pressureSensitivity,
                         testTag = "switch_pressure",
                         onCheckedChange = onSetPressureSensitivity
@@ -1184,7 +1199,7 @@ fun LibraryAndSettingsSheet(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
                     Text(
-                        text = "Motor de escritura y diagnóstico",
+                        text = if (strings.isEnglish) "Ink engine & diagnostics" else "Motor de escritura y diagnóstico",
                         style = MaterialTheme.typography.titleMedium
                     )
 
@@ -1208,12 +1223,12 @@ fun LibraryAndSettingsSheet(
                             ) {
                                 Column(modifier = Modifier.padding(10.dp)) {
                                     Text(
-                                        text = mode.label,
+                                        text = strings.inkEngineLabel(mode),
                                         style = MaterialTheme.typography.labelLarge,
                                         color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = mode.description,
+                                        text = strings.inkEngineDesc(mode),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1223,16 +1238,24 @@ fun LibraryAndSettingsSheet(
                     }
 
                     SettingToggleRow(
-                        title = "Predicción de movimiento (Motion Prediction)",
-                        subtitle = "Anticipa la punta visualmente sin guardar puntos predichos (recomendado en OLED/LCD; desactivado por defecto en E-Ink)",
+                        title = if (strings.isEnglish) "Motion Prediction" else "Predicción de movimiento (Motion Prediction)",
+                        subtitle = if (strings.isEnglish) {
+                            "Visually predicts the stroke tip without saving predicted points (recommended for OLED/LCD; automatically skipped on E-Ink)"
+                        } else {
+                            "Anticipa la punta visualmente sin guardar puntos predichos (recomendado en OLED/LCD; desactivado automáticamente en E-Ink)"
+                        },
                         checked = preferences.motionPredictionEnabled,
                         testTag = "switch_motion_prediction",
                         onCheckedChange = onSetMotionPredictionEnabled
                     )
 
                     SettingToggleRow(
-                        title = "Panel de diagnóstico de rendimiento",
-                        subtitle = "Muestra tiempos de tacto, renderizado, latencia de software, caché y uso de memoria (se actualiza al soltar el lápiz para no interferir en E-Ink)",
+                        title = if (strings.isEnglish) "Performance diagnostics HUD" else "Panel de diagnóstico de rendimiento",
+                        subtitle = if (strings.isEnglish) {
+                            "Shows touch time, render latency, cache stats, and memory usage (updates on pen-up to stay E-Ink friendly)"
+                        } else {
+                            "Muestra tiempos de tacto, renderizado, latencia de software, caché y uso de memoria (se actualiza al soltar el lápiz para no interferir en E-Ink)"
+                        },
                         checked = preferences.showPerformanceHud,
                         testTag = "switch_performance_hud",
                         onCheckedChange = onSetShowPerformanceHud
@@ -1265,26 +1288,26 @@ fun LibraryAndSettingsSheet(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = "Sonda de hardware E-Ink / Bigme",
+                                text = if (strings.isEnglish) "E-Ink / Bigme Hardware Probe" else "Sonda de hardware E-Ink / Bigme",
                                 style = MaterialTheme.typography.labelLarge
                             )
                             Text(
-                                text = "Equipo: ${bigmeProbeReport.deviceLabel}",
+                                text = if (strings.isEnglish) "Device: ${bigmeProbeReport.deviceLabel}" else "Equipo: ${bigmeProbeReport.deviceLabel}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = "Motor activo: ${bigmeProbeReport.activeBackendName}",
+                                text = if (strings.isEnglish) "Active engine: ${bigmeProbeReport.activeBackendName}" else "Motor activo: ${bigmeProbeReport.activeBackendName}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "HandwrittenClient: ${if (bigmeProbeReport.handwrittenClientFound) "PRESENTE" else "NO"} · ${bigmeProbeReport.handwrittenStatus}",
+                                text = "HandwrittenClient: ${if (bigmeProbeReport.handwrittenClientFound) (if (strings.isEnglish) "PRESENT" else "PRESENTE") else "NO"} · ${bigmeProbeReport.handwrittenStatus}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = "XrzEinkManager: ${if (bigmeProbeReport.xrzEinkManagerFound) "PRESENTE" else "NO"} · Eventos daemon: ${bigmeProbeReport.daemonInputEventsCount}",
+                                text = "XrzEinkManager: ${if (bigmeProbeReport.xrzEinkManagerFound) (if (strings.isEnglish) "PRESENT" else "PRESENTE") else "NO"} · ${if (strings.isEnglish) "Daemon events" else "Eventos daemon"}: ${bigmeProbeReport.daemonInputEventsCount}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1302,7 +1325,13 @@ fun LibraryAndSettingsSheet(
                             ) {
                                 Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(if (copiedDiag) "Diagnóstico copiado al portapapeles" else "Copiar diagnóstico Bigme")
+                                Text(
+                                    if (strings.isEnglish) {
+                                        if (copiedDiag) "Diagnostics copied to clipboard" else "Copy Bigme diagnostics"
+                                    } else {
+                                        if (copiedDiag) "Diagnóstico copiado al portapapeles" else "Copiar diagnóstico Bigme"
+                                    }
+                                )
                             }
                         }
                     }
@@ -1311,15 +1340,23 @@ fun LibraryAndSettingsSheet(
 
                     // Obsidian Vault SAF folder
                     Text(
-                        text = "Bóveda de Obsidian (Carpeta de adjuntos)",
+                        text = if (strings.isEnglish) "Obsidian Vault (Attachments folder)" else "Bóveda de Obsidian (Carpeta de adjuntos)",
                         style = MaterialTheme.typography.titleMedium
                     )
                     val vaultUri = preferences.obsidianVaultTreeUri
                     Text(
                         text = if (vaultUri != null) {
-                            "Carpeta vinculada: ${Uri.parse(vaultUri).lastPathSegment ?: vaultUri}"
+                            if (strings.isEnglish) {
+                                "Linked folder: ${Uri.parse(vaultUri).lastPathSegment ?: vaultUri}"
+                            } else {
+                                "Carpeta vinculada: ${Uri.parse(vaultUri).lastPathSegment ?: vaultUri}"
+                            }
                         } else {
-                            "Vincula la carpeta de adjuntos de tu bóveda para guardar PNGs directamente sin pasos extra."
+                            if (strings.isEnglish) {
+                                "Link your vault's attachments folder to save PNGs directly without extra steps."
+                            } else {
+                                "Vincula la carpeta de adjuntos de tu bóveda para guardar PNGs directamente sin pasos extra."
+                            }
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1337,11 +1374,11 @@ fun LibraryAndSettingsSheet(
                         ) {
                             Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(if (vaultUri != null) "Cambiar carpeta" else "Vincular carpeta")
+                            Text(if (vaultUri != null) strings.changeFolder else strings.pickFolder)
                         }
                         if (vaultUri != null) {
                             TextButton(onClick = onClearObsidianVaultFolder) {
-                                Text("Desvincular")
+                                Text(strings.removeFolder)
                             }
                         }
                     }
@@ -1415,15 +1452,26 @@ fun LibraryAndSettingsSheet(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = "En carpeta Syncthing: ${syncthingScanResult.documents.size} dibujos .inkopad.svg" +
-                                        if (syncthingScanResult.skippedIncompleteCount > 0) {
-                                            " · ${syncthingScanResult.skippedIncompleteCount} en transferencia"
-                                        } else "",
+                                    text = if (strings.isEnglish) {
+                                        "In Syncthing folder: ${syncthingScanResult.documents.size} .inkopad.svg drawings" +
+                                            if (syncthingScanResult.skippedIncompleteCount > 0) {
+                                                " · ${syncthingScanResult.skippedIncompleteCount} syncing"
+                                            } else ""
+                                    } else {
+                                        "En carpeta Syncthing: ${syncthingScanResult.documents.size} dibujos .inkopad.svg" +
+                                            if (syncthingScanResult.skippedIncompleteCount > 0) {
+                                                " · ${syncthingScanResult.skippedIncompleteCount} en transferencia"
+                                            } else ""
+                                    },
                                     style = MaterialTheme.typography.labelMedium
                                 )
                                 if (syncthingScanResult.conflicts.isNotEmpty()) {
                                     Text(
-                                        text = "Conflictos de Syncthing detectados (${syncthingScanResult.conflicts.size}):",
+                                        text = if (strings.isEnglish) {
+                                            "Syncthing conflicts detected (${syncthingScanResult.conflicts.size}):"
+                                        } else {
+                                            "Conflictos de Syncthing detectados (${syncthingScanResult.conflicts.size}):"
+                                        },
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.error
                                     )
@@ -1433,14 +1481,14 @@ fun LibraryAndSettingsSheet(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(
-                                                text = "${conflict.title} (${conflict.strokeCount} trazos)",
+                                                text = if (strings.isEnglish) "${conflict.title} (${conflict.strokeCount} strokes)" else "${conflict.title} (${conflict.strokeCount} trazos)",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f)
                                             )
                                             TextButton(onClick = { onImportConflictCopy(conflict) }) {
-                                                Text("Importar copia", style = MaterialTheme.typography.labelSmall)
+                                                Text(strings.importCopyAction, style = MaterialTheme.typography.labelSmall)
                                             }
                                         }
                                     }
@@ -1451,14 +1499,14 @@ fun LibraryAndSettingsSheet(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = "${entry.title} (${entry.strokeCount} trazos)",
+                                            text = if (strings.isEnglish) "${entry.title} (${entry.strokeCount} strokes)" else "${entry.title} (${entry.strokeCount} trazos)",
                                             style = MaterialTheme.typography.bodySmall,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f)
                                         )
                                         TextButton(onClick = { onOpenSyncedDocument(entry) }) {
-                                            Text("Abrir", style = MaterialTheme.typography.labelSmall)
+                                            Text(strings.openAction, style = MaterialTheme.typography.labelSmall)
                                         }
                                     }
                                 }
@@ -1540,7 +1588,11 @@ fun LibraryAndSettingsSheet(
                                     style = MaterialTheme.typography.titleMedium
                                 )
                                 Text(
-                                    text = "Dibuja y pulsa Listo (✓) para guardar e incrustar en Obsidian, Joplin o UpNote. Podrás reabrirlos aquí o desde tus notas para seguir editando los trazos.",
+                                    text = if (strings.isEnglish) {
+                                        "Draw and tap ✓ to save or embed in Obsidian, Joplin, UpNote, or a local folder. You can reopen drawings here or from your notes to keep editing strokes."
+                                    } else {
+                                        "Dibuja y pulsa ✓ para guardar o incrustar en Obsidian, Joplin, UpNote o una carpeta local. Podrás reabrirlos aquí o desde tus notas para seguir editando los trazos."
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1582,7 +1634,11 @@ fun LibraryAndSettingsSheet(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                text = "${item.strokeCount} trazos · ${item.companionTarget} · ${formatter.format(Date(item.updatedAt))}",
+                                                text = if (strings.isEnglish) {
+                                                    "${item.strokeCount} strokes · ${item.companionTarget} · ${formatter.format(Date(item.updatedAt))}"
+                                                } else {
+                                                    "${item.strokeCount} trazos · ${item.companionTarget} · ${formatter.format(Date(item.updatedAt))}"
+                                                },
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -1590,7 +1646,7 @@ fun LibraryAndSettingsSheet(
                                         IconButton(onClick = { onDeleteDrawing(item) }) {
                                             Icon(
                                                 imageVector = Icons.Outlined.Delete,
-                                                contentDescription = "Mover a la Papelera"
+                                                contentDescription = strings.moveToTrashAction
                                             )
                                         }
                                     }
@@ -1628,7 +1684,11 @@ fun LibraryAndSettingsSheet(
                                     style = MaterialTheme.typography.titleMedium
                                 )
                                 Text(
-                                    text = "Cuando elimines un dibujo desde tu biblioteca, se guardará aquí para que puedas recuperarlo en cualquier momento.",
+                                    text = if (strings.isEnglish) {
+                                        "When you delete a drawing from your library, it is kept here so you can restore it anytime."
+                                    } else {
+                                        "Cuando elimines un dibujo desde tu biblioteca, se guardará aquí para que puedas recuperarlo en cualquier momento."
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1668,7 +1728,11 @@ fun LibraryAndSettingsSheet(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                text = "${item.strokeCount} trazos · eliminado ${formatter.format(Date(item.deletedAtMs))}",
+                                                text = if (strings.isEnglish) {
+                                                    "${item.strokeCount} strokes · deleted ${formatter.format(Date(item.deletedAtMs))}"
+                                                } else {
+                                                    "${item.strokeCount} trazos · eliminado ${formatter.format(Date(item.deletedAtMs))}"
+                                                },
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -1679,7 +1743,7 @@ fun LibraryAndSettingsSheet(
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.RestoreFromTrash,
-                                                contentDescription = "Restaurar dibujo"
+                                                contentDescription = strings.restore
                                             )
                                         }
                                         IconButton(
@@ -1688,7 +1752,7 @@ fun LibraryAndSettingsSheet(
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.DeleteForever,
-                                                contentDescription = "Eliminar definitivamente",
+                                                contentDescription = strings.delete,
                                                 tint = MaterialTheme.colorScheme.error
                                             )
                                         }

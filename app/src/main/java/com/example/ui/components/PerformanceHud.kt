@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.engine.InkPerformanceMonitor
 import com.example.ui.theme.LocalEInkStyle
+import com.example.ui.theme.LocalStrings
 import java.util.Locale
 
 /**
@@ -29,6 +30,7 @@ fun PerformanceHud(
 ) {
     val snap by monitor.snapshot.collectAsStateWithLifecycle()
     val eInkStyle = LocalEInkStyle.current
+    val strings = LocalStrings.current
 
     Surface(
         modifier = modifier.testTag("performance_hud"),
@@ -53,7 +55,7 @@ fun PerformanceHud(
             Text(
                 text = String.format(
                     Locale.US,
-                    "Tacto: %dµs (max %d) · Lat. SW: %.1fms",
+                    if (strings.isEnglish) "Touch: %dµs (max %d) · SW Lat: %.1fms" else "Tacto: %dµs (max %d) · Lat. SW: %.1fms",
                     snap.touchProcessAvgUs,
                     snap.touchProcessMaxUs,
                     snap.softwareLatencyAvgMs
@@ -85,17 +87,25 @@ fun PerformanceHud(
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
-                text = "RAM: ${snap.usedMemoryMb}/${snap.maxMemoryMb}MB · Trazos: ${snap.strokeCount} (${snap.pointCount} pts)",
+                text = if (strings.isEnglish) {
+                    "RAM: ${snap.usedMemoryMb}/${snap.maxMemoryMb}MB · Strokes: ${snap.strokeCount} (${snap.pointCount} pts)"
+                } else {
+                    "RAM: ${snap.usedMemoryMb}/${snap.maxMemoryMb}MB · Trazos: ${snap.strokeCount} (${snap.pointCount} pts)"
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                text = "Caché: ${snap.incrementalCommits} inc / ${snap.fullRebuilds} full · Guardar: ${snap.lastSaveDurationMs}ms",
+                text = if (strings.isEnglish) {
+                    "Cache: ${snap.incrementalCommits} inc / ${snap.fullRebuilds} full · Save: ${snap.lastSaveDurationMs}ms"
+                } else {
+                    "Caché: ${snap.incrementalCommits} inc / ${snap.fullRebuilds} full · Guardar: ${snap.lastSaveDurationMs}ms"
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                text = "*Lat. SW excluye refresco físico de pantalla",
+                text = if (strings.isEnglish) "*SW Lat. excludes physical display refresh" else "*Lat. SW excluye refresco físico de pantalla",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

@@ -1315,20 +1315,20 @@ private fun SelectionActionBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
+                val strings = LocalStrings.current
                 Text(
                     text = "$selectedCount sel.",
                     style = MaterialTheme.typography.labelMedium
                 )
-                StatusPillChip(Icons.Rounded.ZoomOut, "Esc-", false, eInkStyle.highContrast, "selection_scale_down", onScaleDown)
-                StatusPillChip(Icons.Rounded.ZoomIn, "Esc+", false, eInkStyle.highContrast, "selection_scale_up", onScaleUp)
+                StatusPillChip(Icons.Rounded.ZoomOut, if (strings.isEnglish) "S-" else "Esc-", false, eInkStyle.highContrast, "selection_scale_down", onScaleDown)
+                StatusPillChip(Icons.Rounded.ZoomIn, if (strings.isEnglish) "S+" else "Esc+", false, eInkStyle.highContrast, "selection_scale_up", onScaleUp)
                 StatusPillChip(Icons.AutoMirrored.Rounded.RotateLeft, "-15°", false, eInkStyle.highContrast, "selection_rotate_left", onRotateLeft)
                 StatusPillChip(Icons.AutoMirrored.Rounded.RotateRight, "+15°", false, eInkStyle.highContrast, "selection_rotate_right", onRotateRight)
-                StatusPillChip(Icons.Rounded.Palette, "Color", showColorRow, eInkStyle.highContrast, "selection_color_button") {
+                StatusPillChip(Icons.Rounded.Palette, strings.colorLabel, showColorRow, eInkStyle.highContrast, "selection_color_button") {
                     showColorRow = !showColorRow
                 }
-                StatusPillChip(Icons.Rounded.LineWeight, "G-", false, eInkStyle.highContrast, "selection_width_minus", onWidthMinus)
-                StatusPillChip(Icons.Rounded.LineWeight, "G+", false, eInkStyle.highContrast, "selection_width_plus", onWidthPlus)
-                val strings = LocalStrings.current
+                StatusPillChip(Icons.Rounded.LineWeight, if (strings.isEnglish) "W-" else "G-", false, eInkStyle.highContrast, "selection_width_minus", onWidthMinus)
+                StatusPillChip(Icons.Rounded.LineWeight, if (strings.isEnglish) "W+" else "G+", false, eInkStyle.highContrast, "selection_width_plus", onWidthPlus)
                 StatusPillChip(Icons.Rounded.ContentCopy, strings.copy, false, eInkStyle.highContrast, "selection_copy_button", onCopy)
                 StatusPillChip(Icons.Rounded.CropFree, strings.duplicate, false, eInkStyle.highContrast, "selection_duplicate_button", onDuplicate)
                 StatusPillChip(Icons.Rounded.Delete, strings.delete, false, eInkStyle.highContrast, "selection_delete_button", onDelete)
@@ -1370,8 +1370,8 @@ private fun ImageSelectionActionBar(
                 text = strings.imageDragLabel,
                 style = MaterialTheme.typography.labelMedium
             )
-            StatusPillChip(Icons.Rounded.ZoomOut, "Esc-", false, eInkStyle.highContrast, "image_scale_down", onScaleDown)
-            StatusPillChip(Icons.Rounded.ZoomIn, "Esc+", false, eInkStyle.highContrast, "image_scale_up", onScaleUp)
+            StatusPillChip(Icons.Rounded.ZoomOut, if (strings.isEnglish) "S-" else "Esc-", false, eInkStyle.highContrast, "image_scale_down", onScaleDown)
+            StatusPillChip(Icons.Rounded.ZoomIn, if (strings.isEnglish) "S+" else "Esc+", false, eInkStyle.highContrast, "image_scale_up", onScaleUp)
             StatusPillChip(Icons.Rounded.Delete, strings.delete, false, eInkStyle.highContrast, "image_delete_button", onDelete)
             StatusPillChip(Icons.Rounded.Close, strings.release, false, eInkStyle.highContrast, "image_clear_button", onClear)
         }

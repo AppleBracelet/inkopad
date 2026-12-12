@@ -164,7 +164,7 @@ fun TemplatePopover(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Text(
-                                    text = spacing.label,
+                                    text = strings.templateSpacingLabel(spacing),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
                                 )

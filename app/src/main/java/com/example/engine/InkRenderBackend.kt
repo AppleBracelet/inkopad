@@ -386,7 +386,8 @@ class IncrementalCanvasBackend(
 
     override fun renderWetIncrement(command: FrontBufferDrawCommand, dirtyScreenRect: Rect?) {
         // Draw newly arrived real span(s) onto activeBitmap immediately so onDraw only blits bitmaps + tail
-        if (command.realBatchPoints.isNotEmpty()) {
+        // (skip activeBitmap for Highlighter / Artistic Brush which render via wet_special directly)
+        if (!command.isHighlighter && command.realBatchPoints.isNotEmpty()) {
             synchronized(cache.lock) {
                 cache.activeCanvas?.let { ac ->
                     ac.save()
@@ -476,14 +477,14 @@ class DirectSurfaceBackend(
     @Volatile
     private var surfaceHeight = 0
 
-    // Tracks remaining full-frame draws needed after a layout/pan/commit so multi-buffered
-    // surfaces always keep back buffers synchronized before switching to partial dirty-rect locks.
-    private var fullFrameWarmupRemaining = 2
+    // Tracks remaining full-frame draws needed after a layout/pan/commit so triple-buffered
+    // Android 14 surfaces always keep all 3 back buffers synchronized before partial dirty-rect locks.
+    private var fullFrameWarmupRemaining = 3
 
     private val holderCallback = object : SurfaceHolder.Callback {
         override fun surfaceCreated(holder: SurfaceHolder) {
             isSurfaceReady = true
-            fullFrameWarmupRemaining = 2
+            fullFrameWarmupRemaining = 3
             BigmeEpdBridge.setSurfaceViewRefreshMode(surfaceView, BigmeEpdBridge.EINK_HANDWRITE_MODE)
             drawFullSurfaceNow()
         }
@@ -492,7 +493,7 @@ class DirectSurfaceBackend(
             surfaceWidth = width
             surfaceHeight = height
             isSurfaceReady = width > 0 && height > 0
-            fullFrameWarmupRemaining = 2
+            fullFrameWarmupRemaining = 3
             drawFullSurfaceNow()
         }
 
@@ -509,7 +510,7 @@ class DirectSurfaceBackend(
     }
 
     override fun requestMultiBufferRedraw(dirtyScreenRect: Rect?) {
-        fullFrameWarmupRemaining = 2
+        fullFrameWarmupRemaining = 3
         drawFullSurfaceNow()
     }
 
@@ -544,7 +545,8 @@ class DirectSurfaceBackend(
         synchronized(surfaceLock) {
             if (!isSurfaceReady || surfaceWidth <= 0 || surfaceHeight <= 0) return
             val holder = surfaceView.holder
-            if (dirtyScreenRect == null || dirtyScreenRect.isEmpty || fullFrameWarmupRemaining > 0) {
+            // Full-frame draw for Highlighter/Artistic Brush prevents triple-buffer dirty-rect flicker
+            if (command.isHighlighter || dirtyScreenRect == null || dirtyScreenRect.isEmpty || fullFrameWarmupRemaining > 0) {
                 drawFullSurfaceLocked(holder)
                 if (fullFrameWarmupRemaining > 0) fullFrameWarmupRemaining--
             } else {
@@ -580,12 +582,12 @@ class DirectSurfaceBackend(
     }
 
     override fun commitWetStroke() {
-        fullFrameWarmupRemaining = 2
+        fullFrameWarmupRemaining = 3
         drawFullSurfaceNow()
     }
 
     override fun cancelWetStroke() {
-        fullFrameWarmupRemaining = 2
+        fullFrameWarmupRemaining = 3
         drawFullSurfaceNow()
     }
 
