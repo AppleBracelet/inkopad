@@ -481,6 +481,7 @@ class DirectSurfaceBackend(
         override fun surfaceCreated(holder: SurfaceHolder) {
             isSurfaceReady = true
             fullFrameWarmupRemaining = 2
+            BigmeEpdBridge.setSurfaceViewRefreshMode(surfaceView, BigmeEpdBridge.EINK_HANDWRITE_MODE)
             drawFullSurfaceNow()
         }
 
@@ -493,6 +494,7 @@ class DirectSurfaceBackend(
         }
 
         override fun surfaceDestroyed(holder: SurfaceHolder) {
+            BigmeEpdBridge.setSurfaceViewRefreshMode(surfaceView, BigmeEpdBridge.EINK_DEFAULT_MODE)
             synchronized(surfaceLock) {
                 isSurfaceReady = false
             }
@@ -584,6 +586,10 @@ class DirectSurfaceBackend(
     }
 
     override fun onUiOverlayVisibilityChanged(overlayOpen: Boolean) {
+        BigmeEpdBridge.setSurfaceViewRefreshMode(
+            surfaceView,
+            if (overlayOpen) BigmeEpdBridge.EINK_DEFAULT_MODE else BigmeEpdBridge.EINK_HANDWRITE_MODE
+        )
         if (!overlayOpen) {
             fullFrameWarmupRemaining = 2
             surfaceView.post { drawFullSurfaceNow() }

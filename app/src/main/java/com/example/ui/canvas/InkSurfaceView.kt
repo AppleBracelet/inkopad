@@ -249,6 +249,7 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
         if (capabilities.isRobolectric) return InkBackendType.CANVAS_INCREMENTAL_FALLBACK
         return when (mode) {
             InkEngineMode.AUTO -> when {
+                capabilities.isBigmeDevice && !bigmeAttachFailedThisSession -> InkBackendType.BIGME_EINK_NATIVE
                 capabilities.isBigmeDevice -> InkBackendType.DIRECT_SURFACE_EINK
                 capabilities.supportsFrontBuffer -> InkBackendType.FRONT_BUFFERED_ANDROID
                 else -> InkBackendType.DIRECT_SURFACE_EINK
@@ -264,6 +265,22 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
             }
             InkEngineMode.CANVAS_INCREMENTAL -> InkBackendType.CANVAS_INCREMENTAL_FALLBACK
         }
+    }
+
+    private fun syncBigmeBackendLiveParams(bigme: BigmeNativeSurfaceBackend) {
+        bigme.updateLivePenStyle(
+            widthPx = penWidthDp * density * zoomScale,
+            colorInt = penColorArgb.toInt(),
+            usePressure = pressureSensitivity
+        )
+        bigme.updatePageClipRect(
+            left = worldToScreenX(0f),
+            top = worldToScreenY(0f),
+            right = worldToScreenX(effectivePageWidth()),
+            bottom = worldToScreenY(effectivePageHeight())
+        )
+        bigme.setActiveLayerEditable(isActiveLayerEditable())
+        bigme.setPenModeActive(activeTool == DrawingTool.PEN && !isPanZooming && !isSingleFingerPanning)
     }
 
     private fun ensureBackend(mode: InkEngineMode) {
@@ -297,8 +314,7 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
                         }
                     }
                 ).apply {
-                    updateLivePenStyle(penWidthDp * density * zoomScale, penColorArgb.toInt())
-                    setPenModeActive(activeTool == DrawingTool.PEN)
+                    syncBigmeBackendLiveParams(this)
                     onUiOverlayVisibilityChanged(isUiOverlayOpen)
                 }
             }
@@ -390,8 +406,6 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
         val engineModeChanged = this.inkEngineMode != inkEngineMode
         val predictionPrefChanged = this.motionPredictionEnabled != motionPredictionEnabled
         val overlayChanged = this.isUiOverlayOpen != isUiOverlayOpen
-        val toolChanged = this.activeTool != activeTool
-        val penStyleChanged = this.penWidthDp != penWidthDp || this.penColorArgb != penColorArgb
         val hardwareRefreshRequested = hardwareRefreshRequestId != lastHardwareRefreshRequestId
 
         val viewportExternalChange = !isPanZooming && !isSingleFingerPanning && viewportCommandId != lastAppliedViewportCommandId
@@ -454,20 +468,6 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
             ensureBackend(inkEngineMode)
         }
 
-        val bigmeBackend = activeBackend as? BigmeNativeSurfaceBackend
-        if (bigmeBackend != null) {
-            if (penStyleChanged || viewportExternalChange) {
-                bigmeBackend.updateLivePenStyle(penWidthDp * density * zoomScale, penColorArgb.toInt())
-            }
-            if (toolChanged) {
-                bigmeBackend.setPenModeActive(activeTool == DrawingTool.PEN)
-            }
-        }
-
-        if (overlayChanged) {
-            activeBackend?.onUiOverlayVisibilityChanged(isUiOverlayOpen)
-        }
-
         if (viewportExternalChange) {
             this.lastAppliedViewportCommandId = viewportCommandId
             this.zoomScale = targetZoom.coerceIn(MIN_ZOOM, MAX_ZOOM)
@@ -475,7 +475,15 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
             this.panY = targetPan.y
             cache.needsBackgroundRebuild = true
             cache.needsCommittedRebuild = true
-            bigmeBackend?.updateLivePenStyle(penWidthDp * density * zoomScale, penColorArgb.toInt())
+        }
+
+        val bigmeBackend = activeBackend as? BigmeNativeSurfaceBackend
+        if (bigmeBackend != null) {
+            syncBigmeBackendLiveParams(bigmeBackend)
+        }
+
+        if (overlayChanged) {
+            activeBackend?.onUiOverlayVisibilityChanged(isUiOverlayOpen)
         }
 
         if (bgChanged) {
@@ -511,6 +519,7 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
         cache.ensureSize(w, h)
         cache.needsBackgroundRebuild = true
         cache.needsCommittedRebuild = true
+        (activeBackend as? BigmeNativeSurfaceBackend)?.let { syncBigmeBackendLiveParams(it) }
         onCanvasSizeChanged?.invoke(w.toFloat(), h.toFloat())
         activeBackend?.requestMultiBufferRedraw()
     }
@@ -559,8 +568,13 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
 
         if (activeTool != DrawingTool.PEN) return
         if (!isInsidePageBounds(wx, wy)) return
+        if (!isActiveLayerEditable()) {
+            onActiveLayerBlocked?.invoke()
+            return
+        }
 
         perfMonitor.setWritingActive(true)
+        activeEffectiveTool = DrawingTool.PEN
         isDrawing = true
         isDaemonStrokeActive = true
         strokeStartTimeMs = timestampMs
@@ -1072,6 +1086,7 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
                         onPalmRejected?.invoke()
                     } else {
                         isSingleFingerPanning = true
+                        (activeBackend as? BigmeNativeSurfaceBackend)?.setPenModeActive(false)
                         activePointerId = pointerId
                         lastSinglePanX = event.getX(actionIndex)
                         lastSinglePanY = event.getY(actionIndex)
@@ -1718,12 +1733,13 @@ class InkSurfaceView(context: Context) : FrameLayout(context), InkSceneDrawer, B
         clampPanBounds()
         cache.needsBackgroundRebuild = true
         cache.needsCommittedRebuild = true
-        (activeBackend as? BigmeNativeSurfaceBackend)?.let { bigme ->
-            bigme.updateLivePenStyle(penWidthDp * density * zoomScale, penColorArgb.toInt())
-            bigme.setPenModeActive(activeTool == DrawingTool.PEN)
-        }
         onViewportChanged?.invoke(zoomScale, Offset(panX, panY))
+        // Redraw SurfaceView first (rebuilding committedBitmap at the new zoom/pan while overlay is paused),
+        // then re-enable Bigme ION overlay so it seeds directly from the freshly rebuilt bitmap without stale flash.
         activeBackend?.requestMultiBufferRedraw()
+        (activeBackend as? BigmeNativeSurfaceBackend)?.let { bigme ->
+            syncBigmeBackendLiveParams(bigme)
+        }
     }
 
     private fun clampPanBounds() {

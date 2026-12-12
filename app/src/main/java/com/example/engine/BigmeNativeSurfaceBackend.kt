@@ -66,6 +66,9 @@ class BigmeNativeSurfaceBackend(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val fallbackRenderer = InkStrokeRenderer()
+    private val surfaceLock = Any()
+    private val ionBboxLock = Any()
+    private val partialLockRect = Rect()
     private val srcBlitPaint = Paint().apply {
         xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC)
     }
@@ -98,15 +101,30 @@ class BigmeNativeSurfaceBackend(
     private var liveStrokeWidthPx: Float = 6f
     @Volatile
     private var liveStrokeColorInt: Int = Color.BLACK
+    @Volatile
+    private var liveUsePressure: Boolean = true
+    @Volatile
+    private var liveActiveLayerEditable: Boolean = true
+    @Volatile
+    private var livePageClipLeft: Float = 0f
+    @Volatile
+    private var livePageClipTop: Float = 0f
+    @Volatile
+    private var livePageClipRight: Float = 0f
+    @Volatile
+    private var livePageClipBottom: Float = 0f
 
     // Tracks whether Bigme's binder InputListener actually fired on this device
     private val daemonEventCounter = AtomicInteger(0)
     @Volatile
     private var lastDaemonEventUptimeMs: Long = 0L
 
-    // Last drawn stroke screen bbox in ION buffer (for silent ghost-free clearing on pen-up)
+    // Last drawn stroke screen bbox in ION buffer (for silent canonical sync on pen-up)
     private val ionStrokeBbox = Rect()
     private var hasIonStrokeInk = false
+
+    // Warmup counter for partial lockCanvas fallback (used for Highlighter / Artistic Brushes)
+    private var fullFrameWarmupRemaining = 2
 
     val isDaemonConnected: Boolean get() = isConnected
 
@@ -122,22 +140,43 @@ class BigmeNativeSurfaceBackend(
             (SystemClock.uptimeMillis() - lastDaemonEventUptimeMs) < 10_000L
     }
 
-    fun updateLivePenStyle(widthPx: Float, colorInt: Int) {
+    fun updateLivePenStyle(widthPx: Float, colorInt: Int, usePressure: Boolean = liveUsePressure) {
         liveStrokeWidthPx = widthPx.coerceAtLeast(1.5f)
         liveStrokeColorInt = colorInt
+        liveUsePressure = usePressure
+    }
+
+    fun updatePageClipRect(left: Float, top: Float, right: Float, bottom: Float) {
+        livePageClipLeft = left
+        livePageClipTop = top
+        livePageClipRight = right
+        livePageClipBottom = bottom
+    }
+
+    fun setActiveLayerEditable(editable: Boolean) {
+        liveActiveLayerEditable = editable
     }
 
     fun setPenModeActive(active: Boolean) {
         if (penModeActive == active) return
         penModeActive = active
+        if (active && isConnected && !uiOverlayBlocking) {
+            // Seed ION buffer with current canonical bitmap before re-enabling overlay
+            // so stale pre-pan/pre-erase pixels never flash on top of SurfaceView.
+            syncIonFromCommitted(dirtyRegion = null, forceGu16 = false)
+        }
         applyDaemonGateState()
     }
 
     override fun onUiOverlayVisibilityChanged(overlayOpen: Boolean) {
         if (uiOverlayBlocking == overlayOpen) return
         uiOverlayBlocking = overlayOpen
+        if (!overlayOpen && isConnected && penModeActive) {
+            syncIonFromCommitted(dirtyRegion = null, forceGu16 = false)
+        }
         applyDaemonGateState()
         if (!overlayOpen && isSurfaceReady) {
+            fullFrameWarmupRemaining = 2
             requestMultiBufferRedraw()
         }
     }
@@ -146,9 +185,13 @@ class BigmeNativeSurfaceBackend(
         if (!hasFocus) {
             setDaemonInputAndOverlay(inputEnabled = false, overlayEnabled = false)
         } else if (isSurfaceReady) {
+            fullFrameWarmupRemaining = 2
             if (!isConnected) {
                 attemptAttach()
             } else {
+                if (penModeActive && !uiOverlayBlocking) {
+                    syncIonFromCommitted(dirtyRegion = null, forceGu16 = false)
+                }
                 applyDaemonGateState()
                 requestMultiBufferRedraw()
             }
@@ -258,6 +301,9 @@ class BigmeNativeSurfaceBackend(
             isConnected = true
 
             runCatching { setBlend?.invoke(client, true) }
+            BigmeEpdBridge.setSurfaceViewRefreshMode(surfaceView, BigmeEpdBridge.EINK_HANDWRITE_MODE)
+            // Seed the newly allocated ION buffer with the canonical committed scene before enabling overlay
+            syncIonFromCommitted(dirtyRegion = null, forceGu16 = false)
             applyDaemonGateState()
 
             onStatusChanged("Conectado (ION ${w}×${h} activo)", daemonEventCounter.get())
@@ -273,16 +319,19 @@ class BigmeNativeSurfaceBackend(
     }
 
     /**
-     * Hybrid path: when touches arrive through standard Android MotionEvent (for instance,
-     * finger drawing or if B7 Pro's active capacitive pen doesn't trigger binder InputListener),
-     * we STILL paint directly onto Bigme's ION buffer + trigger fast `MODE_HANDWRITE` partial EPD refresh!
+     * Hybrid path:
+     * - When `penModeActive` and connected to Bigme's ION overlay (e.g. finger drawing in FINGER mode
+     *   or fallback stylus MotionEvents), paints directly onto Bigme's ION buffer + `MODE_HANDWRITE`.
+     * - When `!penModeActive` or `command.isHighlighter` (Highlighter / Artistic Brush where the ION
+     *   overlay is intentionally paused), pushes ONLY the small dirty rectangle directly via
+     *   `SurfaceHolder.lockCanvas(dirtyRect)` for smooth low-CPU E-Ink updates.
      */
     override fun renderWetIncrement(command: FrontBufferDrawCommand, dirtyScreenRect: Rect?) {
         if (!isSurfaceReady) return
         val startNs = System.nanoTime()
 
-        // 1. Update activeBitmap so canonical scene stays consistent
-        if (command.realBatchPoints.isNotEmpty()) {
+        // 1. Update activeBitmap so canonical scene stays consistent (skip for live highlighter/brush)
+        if (!command.isHighlighter && command.realBatchPoints.isNotEmpty()) {
             synchronized(cache.lock) {
                 cache.activeCanvas?.let { ac ->
                     ac.save()
@@ -305,14 +354,18 @@ class BigmeNativeSurfaceBackend(
             }
         }
 
-        // 2. If connected to Bigme's ION Canvas, paint directly to ION + partial MODE_HANDWRITE refresh
+        // 2. If pen mode + ION overlay are active, paint directly to ION + partial MODE_HANDWRITE refresh
         val c = clientObj
-        val ionCanvas = if (isConnected && c != null && !uiOverlayBlocking) {
+        val useIonOverlay = isConnected && c != null && penModeActive && !uiOverlayBlocking && !command.isHighlighter
+        val ionCanvas = if (useIonOverlay) {
             runCatching { mGetCanvas?.invoke(c) as? Canvas }.getOrNull()
         } else null
 
         if (ionCanvas != null && command.realBatchPoints.isNotEmpty()) {
             ionCanvas.save()
+            if (livePageClipRight > livePageClipLeft && livePageClipBottom > livePageClipTop) {
+                ionCanvas.clipRect(livePageClipLeft, livePageClipTop, livePageClipRight, livePageClipBottom)
+            }
             ionCanvas.translate(command.panX, command.panY)
             ionCanvas.scale(command.zoomScale, command.zoomScale)
             fallbackRenderer.drawIncrementalBatch(
@@ -324,24 +377,27 @@ class BigmeNativeSurfaceBackend(
                 usePressure = command.usePressure,
                 penStyle = command.penStyle,
                 nibAngleDeg = command.nibAngleDeg,
-                density = command.density
+                density = command.density,
+                opacity = command.opacity
             )
             ionCanvas.restore()
 
             if (dirtyScreenRect != null && !dirtyScreenRect.isEmpty) {
-                if (!hasIonStrokeInk) {
-                    ionStrokeBbox.set(dirtyScreenRect)
-                    hasIonStrokeInk = true
-                } else {
-                    ionStrokeBbox.union(dirtyScreenRect)
+                synchronized(ionBboxLock) {
+                    if (!hasIonStrokeInk) {
+                        ionStrokeBbox.set(dirtyScreenRect)
+                        hasIonStrokeInk = true
+                    } else {
+                        ionStrokeBbox.union(dirtyScreenRect)
+                    }
                 }
                 runCatching {
                     mInValidate?.invoke(c, dirtyScreenRect, MODE_HANDWRITE)
                 }
             }
         } else {
-            // Fallback direct SurfaceView post if ION canvas wasn't available
-            renderSceneToSurfaceView(syncIonOverlay = false, forceGu16 = false, includeActive = true)
+            // Fast partial dirty-rect SurfaceView update for Highlighter / Artistic Brushes / fallback
+            renderWetDirtyRectToSurfaceView(dirtyScreenRect)
         }
 
         perfMonitor.recordRenderDuration(System.nanoTime() - startNs)
@@ -349,29 +405,44 @@ class BigmeNativeSurfaceBackend(
 
     override fun commitWetStroke() {
         if (!isSurfaceReady) return
+        fullFrameWarmupRemaining = 2
         // 1. Blit canonical committedBitmap (with full AA, pressure, calligraphy) onto SurfaceView
         renderSceneToSurfaceView(syncIonOverlay = false, forceGu16 = false, includeActive = false)
-        // 2. Silently wipe stroke bbox from ION buffer (NO inValidate) to avoid ghosting & double-pipeline shift
-        if (hasIonStrokeInk && !ionStrokeBbox.isEmpty) {
-            clearIonRegionSilently(ionStrokeBbox)
-            hasIonStrokeInk = false
-            ionStrokeBbox.setEmpty()
+        // 2. Silently sync ONLY the stroke's bbox in ION from committedBitmap (PorterDuff.SRC, NO inValidate)
+        //    instead of wiping to WHITE. This preserves intersecting strokes ("H") and avoids ghosting/flashing.
+        val regionToSync = synchronized(ionBboxLock) {
+            if (hasIonStrokeInk && !ionStrokeBbox.isEmpty) {
+                val copy = Rect(ionStrokeBbox)
+                hasIonStrokeInk = false
+                ionStrokeBbox.setEmpty()
+                copy
+            } else null
+        }
+        if (regionToSync != null && isConnected && penModeActive && !uiOverlayBlocking) {
+            syncIonFromCommitted(dirtyRegion = regionToSync, forceGu16 = false)
         }
     }
 
     override fun cancelWetStroke() {
         if (!isSurfaceReady) return
-        renderSceneToSurfaceView(syncIonOverlay = isConnected, forceGu16 = true, includeActive = false)
-        hasIonStrokeInk = false
-        ionStrokeBbox.setEmpty()
+        fullFrameWarmupRemaining = 2
+        val syncIon = isConnected && penModeActive && !uiOverlayBlocking
+        renderSceneToSurfaceView(syncIonOverlay = syncIon, forceGu16 = syncIon, includeActive = false)
+        synchronized(ionBboxLock) {
+            hasIonStrokeInk = false
+            ionStrokeBbox.setEmpty()
+        }
     }
 
     override fun requestMultiBufferRedraw(dirtyScreenRect: Rect?) {
         if (!isSurfaceReady) return
-        // Push canonical scene to SurfaceView and sync ION overlay with clean GU16 update if connected
+        fullFrameWarmupRemaining = 2
+        // Only sync ION + GU16 when the ION overlay is actively displayed (never spam GU16 during
+        // live pan/zoom, eraser gestures, selection drags, or when Compose overlays are open).
+        val syncIon = isConnected && penModeActive && !uiOverlayBlocking
         renderSceneToSurfaceView(
-            syncIonOverlay = isConnected && !uiOverlayBlocking,
-            forceGu16 = isConnected && !uiOverlayBlocking,
+            syncIonOverlay = syncIon,
+            forceGu16 = syncIon,
             dirtyRegion = dirtyScreenRect,
             includeActive = false
         )
@@ -389,15 +460,92 @@ class BigmeNativeSurfaceBackend(
         }.getOrDefault(false)
     }
 
-    private fun clearIonRegionSilently(region: Rect) {
+    private fun syncIonFromCommitted(dirtyRegion: Rect?, forceGu16: Boolean) {
         val c = clientObj ?: return
         if (!isConnected) return
         runCatching {
             val ionCanvas = mGetCanvas?.invoke(c) as? Canvas ?: return
-            ionCanvas.save()
-            ionCanvas.clipRect(region)
-            ionCanvas.drawColor(Color.WHITE)
-            ionCanvas.restore()
+            synchronized(cache.lock) {
+                val bmp = cache.committedBitmap ?: return
+                if (dirtyRegion != null && !dirtyRegion.isEmpty) {
+                    val clipped = Rect(
+                        dirtyRegion.left.coerceIn(0, bmp.width),
+                        dirtyRegion.top.coerceIn(0, bmp.height),
+                        dirtyRegion.right.coerceIn(0, bmp.width),
+                        dirtyRegion.bottom.coerceIn(0, bmp.height)
+                    )
+                    if (!clipped.isEmpty) {
+                        ionCanvas.save()
+                        ionCanvas.clipRect(clipped)
+                        ionCanvas.drawBitmap(bmp, clipped, clipped, srcBlitPaint)
+                        ionCanvas.restore()
+                    }
+                } else {
+                    ionCanvas.drawBitmap(bmp, 0f, 0f, srcBlitPaint)
+                }
+            }
+            if (forceGu16) {
+                val rect = dirtyRegion ?: Rect(0, 0, surfaceView.width, surfaceView.height)
+                if (!rect.isEmpty) {
+                    mInValidate?.invoke(c, rect, MODE_GU16)
+                }
+            }
+        }
+    }
+
+    private fun renderWetDirtyRectToSurfaceView(dirtyScreenRect: Rect?) {
+        synchronized(surfaceLock) {
+            val w = surfaceView.width
+            val h = surfaceView.height
+            if (!isSurfaceReady || w <= 0 || h <= 0) return
+            val holder = surfaceView.holder
+            if (dirtyScreenRect == null || dirtyScreenRect.isEmpty || fullFrameWarmupRemaining > 0) {
+                var surfaceCanvas: Canvas? = null
+                try {
+                    surfaceCanvas = holder.lockCanvas()
+                    if (surfaceCanvas != null) {
+                        sceneDrawer.drawPersistentScene(
+                            canvas = surfaceCanvas,
+                            width = surfaceCanvas.width,
+                            height = surfaceCanvas.height,
+                            includeActiveWetLayer = true
+                        )
+                    }
+                } catch (_: Throwable) {
+                    // Surface may be tearing down concurrently
+                } finally {
+                    if (surfaceCanvas != null) {
+                        runCatching { holder.unlockCanvasAndPost(surfaceCanvas) }
+                    }
+                }
+                if (fullFrameWarmupRemaining > 0) fullFrameWarmupRemaining--
+            } else {
+                partialLockRect.set(
+                    (dirtyScreenRect.left - 4).coerceIn(0, w),
+                    (dirtyScreenRect.top - 4).coerceIn(0, h),
+                    (dirtyScreenRect.right + 4).coerceIn(0, w),
+                    (dirtyScreenRect.bottom + 4).coerceIn(0, h)
+                )
+                if (partialLockRect.isEmpty) return
+                var surfaceCanvas: Canvas? = null
+                try {
+                    surfaceCanvas = holder.lockCanvas(partialLockRect)
+                    if (surfaceCanvas != null) {
+                        sceneDrawer.drawWetSceneInDirtyRect(
+                            canvas = surfaceCanvas,
+                            width = w,
+                            height = h,
+                            dirtyRect = partialLockRect
+                        )
+                    }
+                } catch (_: Throwable) {
+                    // Surface may be tearing down concurrently
+                } finally {
+                    if (surfaceCanvas != null) {
+                        runCatching { holder.unlockCanvasAndPost(surfaceCanvas) }
+                    }
+                }
+            }
         }
     }
 
@@ -409,46 +557,30 @@ class BigmeNativeSurfaceBackend(
     ) {
         if (!isSurfaceReady) return
         val startNs = System.nanoTime()
-        val holder = surfaceView.holder
-        var surfaceCanvas: Canvas? = null
-        try {
-            surfaceCanvas = holder.lockCanvas()
-            if (surfaceCanvas != null) {
-                sceneDrawer.drawPersistentScene(
-                    canvas = surfaceCanvas,
-                    width = surfaceCanvas.width,
-                    height = surfaceCanvas.height,
-                    includeActiveWetLayer = includeActive
-                )
-            }
-        } catch (_: Throwable) {
-            // Surface may be tearing down concurrently
-        } finally {
-            if (surfaceCanvas != null) {
-                runCatching { holder.unlockCanvasAndPost(surfaceCanvas) }
+        synchronized(surfaceLock) {
+            val holder = surfaceView.holder
+            var surfaceCanvas: Canvas? = null
+            try {
+                surfaceCanvas = holder.lockCanvas()
+                if (surfaceCanvas != null) {
+                    sceneDrawer.drawPersistentScene(
+                        canvas = surfaceCanvas,
+                        width = surfaceCanvas.width,
+                        height = surfaceCanvas.height,
+                        includeActiveWetLayer = includeActive
+                    )
+                }
+            } catch (_: Throwable) {
+                // Surface may be tearing down concurrently
+            } finally {
+                if (surfaceCanvas != null) {
+                    runCatching { holder.unlockCanvasAndPost(surfaceCanvas) }
+                }
             }
         }
 
         if (syncIonOverlay && isConnected) {
-            val c = clientObj
-            if (c != null) {
-                runCatching {
-                    val ionCanvas = mGetCanvas?.invoke(c) as? Canvas
-                    if (ionCanvas != null) {
-                        synchronized(cache.lock) {
-                            cache.committedBitmap?.let { bmp ->
-                                ionCanvas.drawBitmap(bmp, 0f, 0f, srcBlitPaint)
-                            }
-                        }
-                        if (forceGu16) {
-                            val rect = dirtyRegion ?: Rect(0, 0, surfaceView.width, surfaceView.height)
-                            if (!rect.isEmpty) {
-                                mInValidate?.invoke(c, rect, MODE_GU16)
-                            }
-                        }
-                    }
-                }
-            }
+            syncIonFromCommitted(dirtyRegion = dirtyRegion, forceGu16 = forceGu16)
         }
         perfMonitor.recordRenderDuration(System.nanoTime() - startNs)
     }
@@ -463,6 +595,7 @@ class BigmeNativeSurfaceBackend(
             runCatching { mDisconnect?.invoke(c) }
             runCatching { mUnBindView?.invoke(c) }
         }
+        BigmeEpdBridge.setSurfaceViewRefreshMode(surfaceView, BigmeEpdBridge.EINK_DEFAULT_MODE)
         mGetCanvas = null
         mInValidate = null
         mSetInputEnabled = null
@@ -494,11 +627,22 @@ class BigmeNativeSurfaceBackend(
         }
         private var lastX = 0f
         private var lastY = 0f
+        private var lastIonPressure = 0.6f
+        private var strokePaintingToIon = false
         private var firstMoveOfStroke = false
         private var lastCommitMs = 0L
         private var strokeDownWallNs = 0L
         private val accumDirty = Rect()
         private var hasAccumDirty = false
+
+        private fun isInsideLivePageClip(x: Float, y: Float): Boolean {
+            val l = livePageClipLeft
+            val t = livePageClipTop
+            val r = livePageClipRight
+            val b = livePageClipBottom
+            if (r <= l || b <= t) return true
+            return x in l..r && y in t..b
+        }
 
         override fun invoke(proxy: Any?, method: Method, args: Array<out Any?>?): Any? {
             if (method.name == "onInputTouch" && args != null && args.size >= 5) {
@@ -536,60 +680,88 @@ class BigmeNativeSurfaceBackend(
                             ACTION_DOWN -> {
                                 lastX = x
                                 lastY = y
+                                lastIonPressure = if (rawP <= 0.01f) 0.6f else rawP.coerceIn(0.15f, 1.2f)
+                                strokePaintingToIon = liveActiveLayerEditable && isInsideLivePageClip(x, y)
                                 firstMoveOfStroke = true
                                 hasAccumDirty = false
                                 lastCommitMs = nowUptime
                                 strokeDownWallNs = daemonWallNs
-                                ionPaint.strokeWidth = liveStrokeWidthPx
+                                ionPaint.strokeWidth = (
+                                    liveStrokeWidthPx * InkStrokeRenderer.inkWeightFactor(lastIonPressure, liveUsePressure)
+                                ).coerceAtLeast(1.2f)
                                 ionPaint.color = liveStrokeColorInt
                             }
                             ACTION_MOVE -> {
-                                ionCanvas.drawLine(lastX, lastY, x, y, ionPaint)
-                                val pad = ionPaint.strokeWidth.toInt() + 4
-                                val l = min(lastX, x).toInt() - pad
-                                val t = min(lastY, y).toInt() - pad
-                                val r = max(lastX, x).toInt() + pad
-                                val b = max(lastY, y).toInt() + pad
+                                if (strokePaintingToIon) {
+                                    val clampedP = if (rawP <= 0.01f) lastIonPressure else rawP.coerceIn(0.15f, 1.2f)
+                                    lastIonPressure = lastIonPressure * 0.65f + clampedP * 0.35f
+                                    ionPaint.strokeWidth = (
+                                        liveStrokeWidthPx * InkStrokeRenderer.inkWeightFactor(lastIonPressure, liveUsePressure)
+                                    ).coerceAtLeast(1.2f)
+                                    ionPaint.color = liveStrokeColorInt
 
-                                if (!hasAccumDirty) {
-                                    accumDirty.set(l, t, r, b)
-                                    hasAccumDirty = true
-                                } else {
-                                    accumDirty.union(l, t, r, b)
-                                }
-
-                                if (!hasIonStrokeInk) {
-                                    ionStrokeBbox.set(l, t, r, b)
-                                    hasIonStrokeInk = true
-                                } else {
-                                    ionStrokeBbox.union(l, t, r, b)
-                                }
-
-                                if (firstMoveOfStroke || (nowUptime - lastCommitMs) >= COMMIT_INTERVAL_MS) {
-                                    val wasFirst = firstMoveOfStroke
-                                    firstMoveOfStroke = false
-                                    runCatching {
-                                        mInValidate?.invoke(c, accumDirty, MODE_HANDWRITE)
+                                    val clipL = livePageClipLeft
+                                    val clipT = livePageClipTop
+                                    val clipR = livePageClipRight
+                                    val clipB = livePageClipBottom
+                                    if (clipR > clipL && clipB > clipT) {
+                                        ionCanvas.save()
+                                        ionCanvas.clipRect(clipL, clipT, clipR, clipB)
+                                        ionCanvas.drawLine(lastX, lastY, x, y, ionPaint)
+                                        ionCanvas.restore()
+                                    } else {
+                                        ionCanvas.drawLine(lastX, lastY, x, y, ionPaint)
                                     }
-                                    if (wasFirst && strokeDownWallNs > 0L) {
-                                        val elapsedMs = ((System.currentTimeMillis() * 1_000_000L) - strokeDownWallNs) / 1_000_000f
-                                        if (elapsedMs in 0f..5000f) {
-                                            perfMonitor.recordBigmeDaemonPaintMs(elapsedMs)
+
+                                    val pad = ionPaint.strokeWidth.toInt() + 4
+                                    val l = min(lastX, x).toInt() - pad
+                                    val t = min(lastY, y).toInt() - pad
+                                    val r = max(lastX, x).toInt() + pad
+                                    val b = max(lastY, y).toInt() + pad
+
+                                    if (!hasAccumDirty) {
+                                        accumDirty.set(l, t, r, b)
+                                        hasAccumDirty = true
+                                    } else {
+                                        accumDirty.union(l, t, r, b)
+                                    }
+
+                                    synchronized(ionBboxLock) {
+                                        if (!hasIonStrokeInk) {
+                                            ionStrokeBbox.set(l, t, r, b)
+                                            hasIonStrokeInk = true
+                                        } else {
+                                            ionStrokeBbox.union(l, t, r, b)
                                         }
                                     }
-                                    hasAccumDirty = false
-                                    lastCommitMs = nowUptime
+
+                                    if (firstMoveOfStroke || (nowUptime - lastCommitMs) >= COMMIT_INTERVAL_MS) {
+                                        val wasFirst = firstMoveOfStroke
+                                        firstMoveOfStroke = false
+                                        runCatching {
+                                            mInValidate?.invoke(c, accumDirty, MODE_HANDWRITE)
+                                        }
+                                        if (wasFirst && strokeDownWallNs > 0L) {
+                                            val elapsedMs = ((System.currentTimeMillis() * 1_000_000L) - strokeDownWallNs) / 1_000_000f
+                                            if (elapsedMs in 0f..5000f) {
+                                                perfMonitor.recordBigmeDaemonPaintMs(elapsedMs)
+                                            }
+                                        }
+                                        hasAccumDirty = false
+                                        lastCommitMs = nowUptime
+                                    }
                                 }
                                 lastX = x
                                 lastY = y
                             }
                             ACTION_UP, ACTION_LEAVE -> {
-                                if (hasAccumDirty) {
+                                if (strokePaintingToIon && hasAccumDirty) {
                                     runCatching {
                                         mInValidate?.invoke(c, accumDirty, MODE_HANDWRITE)
                                     }
                                     hasAccumDirty = false
                                 }
+                                strokePaintingToIon = false
                                 lastX = x
                                 lastY = y
                                 strokeDownWallNs = 0L

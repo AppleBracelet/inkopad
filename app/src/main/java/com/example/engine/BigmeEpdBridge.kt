@@ -1,6 +1,8 @@
 package com.example.engine
 
+import android.content.Context
 import android.os.Build
+import android.view.SurfaceView
 
 /**
  * Runtime hardware probe snapshot for Bigme / E-Ink devices.
@@ -41,6 +43,12 @@ object BigmeEpdBridge {
     const val INPUT_LISTENER_CLASS = "com.xrz.HandwrittenClient\$InputListener"
     const val XRZ_EINK_MANAGER_CLASS = "xrz.framework.manager.XrzEinkManager"
 
+    // Bigme xrz EPD waveform constants
+    const val EINK_GC16_MODE = 4
+    const val EINK_GU16_MODE = 132
+    const val EINK_DEFAULT_MODE = 178
+    const val EINK_HANDWRITE_MODE = 1029
+
     fun probeStaticCapabilities(
         activeBackendName: String = "N/A",
         connectionStatus: String = "Pendiente",
@@ -76,6 +84,26 @@ object BigmeEpdBridge {
     }
 
     /**
+     * Hints Bigme's `XrzEinkManager` to apply a specific EPD waveform mode (e.g. [EINK_HANDWRITE_MODE]
+     * or [EINK_DEFAULT_MODE]) to [surfaceView]. Strict no-op on non-Bigme devices.
+     */
+    fun setSurfaceViewRefreshMode(surfaceView: SurfaceView, mode: Int): Boolean {
+        if (!DeviceCapabilities.detect().isBigmeDevice) return false
+        return runCatching {
+            val cls = Class.forName(XRZ_EINK_MANAGER_CLASS)
+            val ctor = cls.getConstructor(Context::class.java)
+            val manager = ctor.newInstance(surfaceView.context)
+            val method = cls.getMethod(
+                "setRefreshModeForSurfaceView",
+                SurfaceView::class.java,
+                Int::class.javaPrimitiveType
+            )
+            method.invoke(manager, surfaceView, mode)
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
      * Attempts a genuine hardware EPD GC16 full-screen refresh to remove ghosting on Bigme devices.
      * Returns true iff a hardware refresh command was dispatched; false instructs caller to use software fallback.
      */
@@ -83,21 +111,35 @@ object BigmeEpdBridge {
         if (activeBackend is BigmeNativeSurfaceBackend && activeBackend.triggerHardwareGc16Refresh()) {
             return true
         }
-        // Secondary passive path: check static/default XrzEinkManager global refresh if exposed without root
+        // Secondary passive path: invoke XrzEinkManager.forceGlobalRefresh(EINK_GC16_MODE)
+        // or nativeForceGlobalRefresh(EINK_GC16_MODE) when present in Bigme firmware.
         return runCatching {
             val cls = Class.forName(XRZ_EINK_MANAGER_CLASS)
-            val method = cls.declaredMethods.firstOrNull {
-                it.name == "nativeForceGlobalRefresh" && it.parameterCount == 0
+            val intMethod = cls.declaredMethods.firstOrNull {
+                (it.name == "forceGlobalRefresh" || it.name == "nativeForceGlobalRefresh") &&
+                    it.parameterCount == 1 &&
+                    it.parameterTypes[0] == Int::class.javaPrimitiveType
+            }
+            if (intMethod != null) {
+                intMethod.isAccessible = true
+                if (java.lang.reflect.Modifier.isStatic(intMethod.modifiers)) {
+                    intMethod.invoke(null, EINK_GC16_MODE)
+                    return@runCatching true
+                }
+            }
+            val zeroArgMethod = cls.declaredMethods.firstOrNull {
+                (it.name == "forceGlobalRefresh" || it.name == "nativeForceGlobalRefresh") &&
+                    it.parameterCount == 0
             } ?: return@runCatching false
-            method.isAccessible = true
-            if (java.lang.reflect.Modifier.isStatic(method.modifiers)) {
-                method.invoke(null)
+            zeroArgMethod.isAccessible = true
+            if (java.lang.reflect.Modifier.isStatic(zeroArgMethod.modifiers)) {
+                zeroArgMethod.invoke(null)
                 true
             } else {
                 val ctor = cls.declaredConstructors.firstOrNull { it.parameterCount == 0 } ?: return@runCatching false
                 ctor.isAccessible = true
                 val instance = ctor.newInstance()
-                method.invoke(instance)
+                zeroArgMethod.invoke(instance)
                 true
             }
         }.getOrDefault(false)
