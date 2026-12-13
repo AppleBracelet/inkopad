@@ -30,6 +30,7 @@ import com.example.engine.InkPerformanceMonitor
 import com.example.engine.StrokeGeometry
 import com.example.integration.DrawingExporter
 import com.example.integration.ExportOutcome
+import com.example.integration.JoplinLoopbackBridge
 import com.example.integration.ObsidianIntegrationHelper
 import com.example.model.AppLanguage
 import com.example.model.AppPreferencesState
@@ -187,6 +188,45 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
     private val drawingRepository = DrawingRepository(database.drawingDao())
     val preferencesRepository = PreferencesRepository(application)
     val exporter = DrawingExporter(application)
+    val joplinBridge = JoplinLoopbackBridge(application) { incoming ->
+        viewModelScope.launch {
+            val doc = incoming.svgText?.let { com.example.codec.SvgDocumentCodec.decodeFromSvg(it) }
+            val pngPayload = if (doc == null && incoming.pngBytes != null) {
+                PngVectorCodec.extractPayload(incoming.pngBytes)
+            } else null
+            val pages = when {
+                doc != null && doc.pages.isNotEmpty() -> doc.pages
+                pngPayload != null && pngPayload.pages.isNotEmpty() -> pngPayload.pages
+                pngPayload != null -> listOf(
+                    DocumentPage(
+                        strokes = pngPayload.strokes,
+                        template = pngPayload.template,
+                        templateSpacing = pngPayload.templateSpacing
+                    )
+                )
+                else -> listOf(DocumentPage())
+            }
+            val resolvedTitle = doc?.title ?: pngPayload?.title ?: "Joplin_${incoming.session.docId}"
+            val resolvedPageIndex = (doc?.currentPageIndex ?: 0).coerceIn(0, pages.lastIndex)
+            autosaveJob?.cancel()
+            storageManager.clearDraft()
+            _uiState.update {
+                InkCanvasUiState(
+                    drawingId = incoming.session.docId,
+                    title = resolvedTitle,
+                    pages = pages,
+                    currentPageIndex = resolvedPageIndex,
+                    isExternalEditSession = true,
+                    isSavedDocument = true,
+                    lastSavedPages = pages,
+                    lastSavedTitle = resolvedTitle,
+                    hasUnsavedChanges = false
+                )
+            }
+            resetViewport()
+            _events.emit(UiEvent.ShowMessage("Editando diagrama de Joplin (${pages.sumOf { it.strokes.size }} trazos)"))
+        }
+    }
     private val storageManager = exporter.storageManager
     private val versionHistoryManager = VersionHistoryManager(application.filesDir)
     private val syncthingFolderManager = SyncthingFolderManager(application)
@@ -335,14 +375,75 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    val isJoplinBridgeActive: Boolean
+        get() = joplinBridge.activeSession != null
+
+    fun onHostWindowFocusGained() {
+        joplinBridge.tryConsumeClipboardSource()
+    }
+
+    fun approveJoplinBridgeSession(density: Float) {
+        approveAndEmbed(
+            targetApp = CompanionApp.JOPLIN,
+            density = density,
+            shareDirectly = false,
+            copyToClipboard = false
+        )
+    }
+
     override fun onCleared() {
         super.onCleared()
         autosaveJob?.cancel()
+        joplinBridge.stopNow()
         performanceMonitor.detach()
     }
 
     fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        val joplinSession = JoplinLoopbackBridge.parseIncomingIntent(intent)
+        if (joplinSession != null) {
+            if (joplinSession.action == "create") {
+                startNewDrawing()
+                _uiState.update {
+                    it.copy(
+                        drawingId = joplinSession.docId,
+                        isExternalEditSession = true
+                    )
+                }
+            }
+            joplinBridge.startSession(joplinSession) { boundOk, err ->
+                viewModelScope.launch {
+                    val msg = if (boundOk) {
+                        "Joplin conectado (127.0.0.1:${joplinSession.bridgePort}) · pulsa ✓ para enviar"
+                    } else {
+                        "Error al abrir puente 127.0.0.1:${joplinSession.bridgePort}: ${err ?: "desconocido"}"
+                    }
+                    _events.emit(UiEvent.ShowMessage(msg))
+                }
+            }
+            if (joplinSession.action == "edit") {
+                // 1) Try clipboard source first (cross-device / Desktop), 2) fall back to local
+                // private editable copy saved in `filesDir/joplin_docs/<docId>.inkopad.svg`
+                // (works around Joplin Mobile's "Unsupported encoding: buffer" bug on GET /resources/:id/file).
+                viewModelScope.launch {
+                    val fromClipNow = joplinBridge.tryConsumeClipboardSource()
+                    if (!fromClipNow) {
+                        delay(180)
+                        val fromClipRetry = joplinBridge.tryConsumeClipboardSource()
+                        if (!fromClipRetry) {
+                            val fromLocal = withContext(Dispatchers.IO) {
+                                joplinBridge.tryLoadLocalEditableCopy(joplinSession)
+                            }
+                            if (!fromLocal) {
+                                delay(250)
+                                joplinBridge.tryConsumeClipboardSource()
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
         val action = intent.action
         val uri: Uri? = when (action) {
             Intent.ACTION_EDIT, Intent.ACTION_VIEW -> intent.data
@@ -2521,6 +2622,36 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
             val saveStartMs = android.os.SystemClock.elapsedRealtime()
             _uiState.update { it.copy(isSaving = true) }
             try {
+                val activeJoplinSession = joplinBridge.activeSession
+                if (activeJoplinSession != null) {
+                    val currentDoc = InkopadDocument(
+                        documentId = activeJoplinSession.docId,
+                        title = state.title,
+                        updatedAtMs = System.currentTimeMillis(),
+                        canvasWidth = max(state.pageWidthPx, state.canvasWidth),
+                        canvasHeight = max(state.pageHeightPx, state.canvasHeight),
+                        currentPageIndex = state.currentPageIndex,
+                        pages = state.pages
+                    )
+                    val returnIntent = withContext(Dispatchers.IO) {
+                        joplinBridge.publishDocumentResult(
+                            document = currentDoc,
+                            includeTemplate = prefs.includeTemplateInExport,
+                            density = density
+                        )
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isSaving = false,
+                            isApproveSheetOpen = false,
+                            hasUnsavedChanges = false
+                        )
+                    }
+                    if (returnIntent != null) {
+                        _events.emit(UiEvent.LaunchIntent(returnIntent))
+                    }
+                    return@launch
+                }
                 val basePath = state.baseBitmap?.let { bmp ->
                     withContext(Dispatchers.IO) { exporter.saveBaseBitmap(state.drawingId, bmp) }
                 }
@@ -2722,6 +2853,7 @@ class InkNoteViewModel(application: Application) : AndroidViewModel(application)
 
     fun discardChanges() {
         autosaveJob?.cancel()
+        joplinBridge.cancelActiveSession()
         viewModelScope.launch { storageManager.clearDraft() }
         val wasSaved = _uiState.value.isSavedDocument
         _uiState.update { state ->

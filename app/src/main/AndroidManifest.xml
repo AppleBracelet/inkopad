@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <queries>
         <package android:name="md.obsidian" />
         <package android:name="net.cozic.joplin" />
@@ -12,6 +14,10 @@
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="obsidian" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="joplin" />
         </intent>
     </queries>
 

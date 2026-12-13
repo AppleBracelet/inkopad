@@ -140,6 +140,13 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         viewModel.handleIncomingIntent(intent)
     }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            viewModel.onHostWindowFocusGained()
+        }
+    }
 }
 
 @Composable
@@ -279,7 +286,15 @@ fun InkNoteApp(viewModel: InkNoteViewModel) {
                     }
                 }
                 is UiEvent.LaunchIntent -> {
-                    runCatching { context.startActivity(event.intent) }
+                    val launched = runCatching { context.startActivity(event.intent) }.isSuccess
+                    if (!launched && event.intent.data?.scheme.equals("joplin", ignoreCase = true)) {
+                        val fallback = context.packageManager.getLaunchIntentForPackage(
+                            com.example.integration.JoplinLoopbackBridge.JOPLIN_PACKAGE
+                        )
+                        if (fallback != null) {
+                            runCatching { context.startActivity(fallback) }
+                        }
+                    }
                 }
                 is UiEvent.FinishEditWithResult -> {
                     val activity = context as? Activity
@@ -373,7 +388,13 @@ fun InkNoteApp(viewModel: InkNoteViewModel) {
                         onTemplateClick = { viewModel.toggleTemplateMenu() },
                         onImportImageClick = { importPageImageLauncher.launch(arrayOf("image/*")) },
                         onDiscardClick = { viewModel.openDiscardDialog() },
-                        onApproveClick = { viewModel.openApproveSheet() }
+                        onApproveClick = {
+                            if (viewModel.isJoplinBridgeActive) {
+                                viewModel.approveJoplinBridgeSession(density)
+                            } else {
+                                viewModel.openApproveSheet()
+                            }
+                        }
                     )
                 }
             }
