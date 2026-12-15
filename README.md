@@ -37,6 +37,13 @@ Unlike flat screenshot or canvas apps, every drawing created in Inkopad remains 
 
 - [ ] **Double-tap 2-finger gesture to Undo**
 - [ ] **Double-tap 3-finger gesture to Redo**
+- [ ] **File explorer inside the app to navigate your notes**
+- [ ] **Tags to organize your local notes**
+- [ ] **support to click buttons with stylus**
+- [ ] **UI improvements, including having a minimalist tool bar when page is in full**
+- [ ] **Infinite canvas**
+- [ ] **Paper sizes**
+- [ ] Better support for more Bigme Devices.
 
 ## Building from Source
 
